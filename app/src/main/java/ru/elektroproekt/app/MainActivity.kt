@@ -69,7 +69,17 @@ private data class Device(
     val row: Int,
     val start: Int,
     val terminalLabelsTop: List<String> = emptyList(),
-    val terminalLabelsBottom: List<String> = emptyList()
+    val terminalLabelsBottom: List<String> = emptyList(),
+    val series: String = "",
+    val article: String = "",
+    val ratedVoltage: String = "",
+    val widthMm: Float = 0f,
+    val heightMm: Float = 0f,
+    val depthMm: Float = 0f,
+    val dimensionNote: String = "",
+    val sourceName: String = "",
+    val sourceUrl: String = "",
+    val catalogVerified: Boolean = false
 )
 
 private data class PlanElement(
@@ -399,6 +409,16 @@ private fun deviceToJson(device: Device) = JSONObject().apply {
     put("row", device.row); put("start", device.start)
     put("terminalLabelsTop", JSONArray().apply { device.terminalLabelsTop.forEach { put(it) } })
     put("terminalLabelsBottom", JSONArray().apply { device.terminalLabelsBottom.forEach { put(it) } })
+    put("series", device.series)
+    put("article", device.article)
+    put("ratedVoltage", device.ratedVoltage)
+    put("widthMm", device.widthMm.toDouble())
+    put("heightMm", device.heightMm.toDouble())
+    put("depthMm", device.depthMm.toDouble())
+    put("dimensionNote", device.dimensionNote)
+    put("sourceName", device.sourceName)
+    put("sourceUrl", device.sourceUrl)
+    put("catalogVerified", device.catalogVerified)
 }
 
 private fun parseDeviceArray(array: JSONArray): List<Device> = buildList {
@@ -421,7 +441,17 @@ private fun parseDeviceArray(array: JSONArray): List<Device> = buildList {
             row = o.optInt("row", 0).coerceIn(0, ROWS - 1),
             start = o.optInt("start", 0).coerceIn(0, MODULES_PER_ROW - 1),
             terminalLabelsTop = parseTerminalLabels(o.optJSONArray("terminalLabelsTop")),
-            terminalLabelsBottom = parseTerminalLabels(o.optJSONArray("terminalLabelsBottom"))
+            terminalLabelsBottom = parseTerminalLabels(o.optJSONArray("terminalLabelsBottom")),
+            series = o.optString("series", ""),
+            article = o.optString("article", ""),
+            ratedVoltage = o.optString("ratedVoltage", ""),
+            widthMm = o.optDouble("widthMm", 0.0).toFloat().coerceIn(0f, 500f),
+            heightMm = o.optDouble("heightMm", 0.0).toFloat().coerceIn(0f, 500f),
+            depthMm = o.optDouble("depthMm", 0.0).toFloat().coerceIn(0f, 500f),
+            dimensionNote = o.optString("dimensionNote", ""),
+            sourceName = o.optString("sourceName", ""),
+            sourceUrl = o.optString("sourceUrl", ""),
+            catalogVerified = o.optBoolean("catalogVerified", false)
         ))
     }
 }
@@ -1073,10 +1103,65 @@ private data class CatalogTemplate(
     val curve: String = "",
     val breaking: String = "",
     val diffType: String = "",
-    val residual: String = ""
+    val residual: String = "",
+    val series: String = "",
+    val article: String = "",
+    val ratedVoltage: String = "",
+    val widthMm: Float = 0f,
+    val heightMm: Float = 0f,
+    val depthMm: Float = 0f,
+    val dimensionNote: String = "",
+    val sourceName: String = "",
+    val sourceUrl: String = "",
+    val catalogVerified: Boolean = false
 )
 
+private const val ABB_S200_CATALOG_URL =
+    "https://library.e.abb.com/public/4337e906d80c4cf9a3a159611a3cc3ce/A_ELSB_Cat_2022_01_MCBs.pdf?x-sign=hhmLPSlCS8JMhUakPnVq6ucdlYCK0i3V9HdMoDRrzAyIrLtqgvkJTdeH%2BVJT44pS#page=32"
+
 private val catalogTemplates = listOf(
+    CatalogTemplate(
+        name = "Автомат ABB S201-C16 · 1P · C16 · 6 кА",
+        type = "Автомат",
+        manufacturer = "ABB",
+        model = "S201-C16",
+        current = "16",
+        modules = 1,
+        poles = "1",
+        curve = "C",
+        breaking = "6",
+        series = "System pro M compact · S200",
+        article = "2CDS251001R0164",
+        ratedVoltage = "230 В AC",
+        widthMm = 17.5f,
+        heightMm = 88f,
+        depthMm = 69f,
+        dimensionNote = "Габарит одного полюса по каталогу ABB: В×Г×Ш = 88×69×17,5 мм.",
+        sourceName = "ABB, каталог 9AKK107991A8329, серия S200, C-характеристика",
+        sourceUrl = ABB_S200_CATALOG_URL,
+        catalogVerified = true
+    ),
+    CatalogTemplate(
+        name = "Автомат ABB S202-C16 · 2P · C16 · 6 кА",
+        type = "Автомат",
+        manufacturer = "ABB",
+        model = "S202-C16",
+        current = "16",
+        modules = 2,
+        poles = "2",
+        curve = "C",
+        breaking = "6",
+        series = "System pro M compact · S200",
+        article = "2CDS252001R0164",
+        ratedVoltage = "400 В AC",
+        widthMm = 35f,
+        heightMm = 88f,
+        depthMm = 69f,
+        dimensionNote = "Высота и глубина по габариту полюса ABB; ширина 17,5 мм × 2 полюса.",
+        sourceName = "ABB, каталог 9AKK107991A8329, серия S200, C-характеристика",
+        sourceUrl = ABB_S200_CATALOG_URL,
+        catalogVerified = true
+    ),
     CatalogTemplate("Автомат 1P C16", "Автомат", "Systeme Electric", "Артикул не указан", "16", 1, "1", "C"),
     CatalogTemplate("Автомат 2P C25", "Автомат", "Systeme Electric", "Артикул не указан", "25", 2, "2", "C"),
     CatalogTemplate("УЗО 2P 40A 30mA тип A", "УЗО", "Systeme Electric", "Артикул не указан", "40", 2, "2", diffType = "A", residual = "30"),
@@ -1354,7 +1439,17 @@ private fun ElectroApp() {
                                 residual = template.residual,
                                 line = "",
                                 row = pos.first,
-                                start = pos.second
+                                start = pos.second,
+                                series = template.series,
+                                article = template.article,
+                                ratedVoltage = template.ratedVoltage,
+                                widthMm = template.widthMm,
+                                heightMm = template.heightMm,
+                                depthMm = template.depthMm,
+                                dimensionNote = template.dimensionNote,
+                                sourceName = template.sourceName,
+                                sourceUrl = template.sourceUrl,
+                                catalogVerified = template.catalogVerified
                             ))
                             message = "Шаблон добавлен. Проверь паспортные данные и артикул."
                         }
@@ -1850,6 +1945,23 @@ private fun BoardPage(
                     Text("${d.manufacturer.ifBlank { "Производитель не указан" }} · ${d.model} · ряд ${d.row + 1}, модуль ${d.start + 1}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (d.article.isNotBlank()) {
+                        Text("Артикул: ${d.article}", style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (d.series.isNotBlank() || d.ratedVoltage.isNotBlank()) {
+                        Text(listOf(d.series, d.ratedVoltage).filter { it.isNotBlank() }.joinToString(" · "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (d.widthMm > 0f && d.heightMm > 0f && d.depthMm > 0f) {
+                        Text("Габариты В×Г×Ш: ${d.heightMm}×${d.depthMm}×${d.widthMm} мм",
+                            style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (d.catalogVerified) {
+                        Text("Данные из каталога производителя",
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelSmall)
+                    }
                     val terminalSummary = terminalLabelsSummary(d)
                     if (terminalSummary.isNotBlank()) {
                         Text(terminalSummary, style = MaterialTheme.typography.labelSmall,
@@ -2271,8 +2383,12 @@ private fun CatalogDialog(
         (manufacturer == "Все" || item.manufacturer == manufacturer) &&
             (category == "Все" || item.type == category) &&
             (query.isBlank() || item.name.contains(query, true) ||
-                item.manufacturer.contains(query, true))
+                item.manufacturer.contains(query, true) ||
+                item.model.contains(query, true) ||
+                item.article.contains(query, true) ||
+                item.series.contains(query, true))
     }
+    val context = LocalContext.current
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2285,7 +2401,7 @@ private fun CatalogDialog(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    label = { Text("Поиск по названию или производителю") },
+                    label = { Text("Поиск: название, серия, модель или артикул") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -2314,21 +2430,46 @@ private fun CatalogDialog(
                         Column(Modifier.padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(item.name, fontWeight = FontWeight.SemiBold)
-                            Text(item.manufacturer, color = MaterialTheme.colorScheme.primary,
+                            Text(item.manufacturer + if (item.series.isNotBlank()) " · " + item.series else "",
+                                color = MaterialTheme.colorScheme.primary,
                                 style = MaterialTheme.typography.labelMedium)
-                            Text("${item.current} А · ${item.poles}P · ${item.modules} DIN-мод.",
+                            Text(item.model + if (item.article.isNotBlank()) " · арт. " + item.article else "",
+                                style = MaterialTheme.typography.bodySmall)
+                            Text("${item.current} А · ${item.poles}P · ${item.modules} DIN-мод. · ${item.breaking.ifBlank { "—" }} кА",
                                 style = MaterialTheme.typography.bodySmall)
                             if (item.type == "Автомат") {
-                                Text("Характеристика ${item.curve}",
+                                Text("Характеристика ${item.curve} · ${item.ratedVoltage.ifBlank { "напряжение не указано" }}",
                                     style = MaterialTheme.typography.bodySmall)
                             } else {
                                 Text("${item.type} · тип ${item.diffType} · IΔn ${item.residual} мА",
                                     style = MaterialTheme.typography.bodySmall)
                             }
-                            Text("Типовой шаблон. Артикул и паспортные параметры не подтверждены — сверить с документацией производителя.",
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.labelSmall)
+                            if (item.widthMm > 0f || item.heightMm > 0f || item.depthMm > 0f) {
+                                Text("Габариты: ${item.heightMm} × ${item.depthMm} × ${item.widthMm} мм (В×Г×Ш)",
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (item.catalogVerified) {
+                                Text("ПАСПОРТНЫЕ ДАННЫЕ ПО КАТАЛОГУ ПРОИЗВОДИТЕЛЯ",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelSmall)
+                                Text(item.sourceName, style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            } else {
+                                Text("Типовой шаблон. Артикул и паспортные параметры не подтверждены — сверить с документацией производителя.",
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.labelSmall)
+                            }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                if (item.sourceUrl.isNotBlank()) {
+                                    TextButton(onClick = {
+                                        runCatching {
+                                            context.startActivity(Intent(
+                                                Intent.ACTION_VIEW,
+                                                android.net.Uri.parse(item.sourceUrl)
+                                            ))
+                                        }
+                                    }) { Text("Каталог ABB") }
+                                }
                                 TextButton(onClick = { onSelect(item) }) { Text("Добавить в щит") }
                             }
                         }
@@ -2353,6 +2494,15 @@ private fun DeviceDialog(
     var type by remember(device?.id) { mutableStateOf(device?.type ?: "Автомат") }
     var manufacturer by remember(device?.id) { mutableStateOf(device?.manufacturer ?: "Systeme Electric") }
     var model by remember(device?.id) { mutableStateOf(device?.model ?: "Артикул не указан") }
+    var series by remember(device?.id) { mutableStateOf(device?.series ?: "") }
+    var article by remember(device?.id) { mutableStateOf(device?.article ?: "") }
+    var ratedVoltage by remember(device?.id) { mutableStateOf(device?.ratedVoltage ?: "") }
+    var widthMm by remember(device?.id) { mutableStateOf(device?.widthMm?.takeIf { it > 0f }?.toString().orEmpty()) }
+    var heightMm by remember(device?.id) { mutableStateOf(device?.heightMm?.takeIf { it > 0f }?.toString().orEmpty()) }
+    var depthMm by remember(device?.id) { mutableStateOf(device?.depthMm?.takeIf { it > 0f }?.toString().orEmpty()) }
+    var dimensionNote by remember(device?.id) { mutableStateOf(device?.dimensionNote ?: "") }
+    var sourceName by remember(device?.id) { mutableStateOf(device?.sourceName ?: "") }
+    var sourceUrl by remember(device?.id) { mutableStateOf(device?.sourceUrl ?: "") }
     var current by remember(device?.id) { mutableStateOf(device?.current ?: "16") }
     var width by remember(device?.id) { mutableStateOf((device?.modules ?: 1).toString()) }
     var poles by remember(device?.id) { mutableStateOf(device?.poles ?: "1") }
@@ -2377,7 +2527,10 @@ private fun DeviceDialog(
                 OutlinedTextField(name, { name = it }, label = { Text("Название") }, singleLine = true)
                 OutlinedTextField(type, { type = it }, label = { Text("Тип аппарата") }, singleLine = true)
                 OutlinedTextField(manufacturer, { manufacturer = it }, label = { Text("Производитель") }, singleLine = true)
-                OutlinedTextField(model, { model = it }, label = { Text("Модель / артикул") }, singleLine = true)
+                OutlinedTextField(model, { model = it }, label = { Text("Модель / типовой код") }, singleLine = true)
+                OutlinedTextField(series, { series = it.take(80) }, label = { Text("Серия") }, singleLine = true)
+                OutlinedTextField(article, { article = it.take(50) }, label = { Text("Артикул производителя") }, singleLine = true)
+                OutlinedTextField(ratedVoltage, { ratedVoltage = it.take(40) }, label = { Text("Номинальное напряжение") }, singleLine = true)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(current, { current = it }, Modifier.weight(1f),
                         label = { Text("Ток, А") }, singleLine = true)
@@ -2394,6 +2547,27 @@ private fun DeviceDialog(
                 OutlinedTextField(diffType, { diffType = it }, label = { Text("Тип дифзащиты AC/A/F/B") }, singleLine = true)
                 OutlinedTextField(residual, { residual = it }, label = { Text("IΔn, мА") }, singleLine = true)
                 OutlinedTextField(line, { line = it }, label = { Text("Линия / нагрузка") }, singleLine = true)
+                Divider()
+                Text("ГАБАРИТЫ И ИСТОЧНИК ДАННЫХ", color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(widthMm, { widthMm = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' }.take(8) },
+                        Modifier.weight(1f), label = { Text("Ширина, мм") }, singleLine = true)
+                    OutlinedTextField(heightMm, { heightMm = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' }.take(8) },
+                        Modifier.weight(1f), label = { Text("Высота, мм") }, singleLine = true)
+                    OutlinedTextField(depthMm, { depthMm = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' }.take(8) },
+                        Modifier.weight(1f), label = { Text("Глубина, мм") }, singleLine = true)
+                }
+                OutlinedTextField(dimensionNote, { dimensionNote = it.take(180) },
+                    label = { Text("Примечание к габаритам") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(sourceName, { sourceName = it.take(180) },
+                    label = { Text("Документ / источник") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(sourceUrl, { sourceUrl = it.take(500) },
+                    label = { Text("Ссылка на каталог / паспорт") }, modifier = Modifier.fillMaxWidth())
+                if (device?.catalogVerified == true) {
+                    Text("Карточка была загружена из каталога производителя. Если изменить артикул или технические характеристики, отметка проверки будет снята.",
+                        color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                }
                 Divider()
                 Text("ОБОЗНАЧЕНИЯ КЛЕММ ПО ПАСПОРТУ / КОРПУСУ",
                     color = MaterialTheme.colorScheme.primary,
@@ -2425,6 +2599,24 @@ private fun DeviceDialog(
         confirmButton = {
             TextButton(onClick = {
                 val modules = width.toIntOrNull()?.coerceIn(1, MODULES_PER_ROW) ?: 1
+                val parsedWidth = widthMm.replace(',', '.').toFloatOrNull()?.coerceIn(0f, 500f) ?: 0f
+                val parsedHeight = heightMm.replace(',', '.').toFloatOrNull()?.coerceIn(0f, 500f) ?: 0f
+                val parsedDepth = depthMm.replace(',', '.').toFloatOrNull()?.coerceIn(0f, 500f) ?: 0f
+                val catalogueFieldsUnchanged = device?.catalogVerified == true &&
+                    manufacturer == device.manufacturer &&
+                    model == device.model &&
+                    type == device.type &&
+                    series == device.series &&
+                    article == device.article &&
+                    current == device.current &&
+                    modules == device.modules &&
+                    poles == device.poles &&
+                    curve == device.curve &&
+                    breaking == device.breaking &&
+                    ratedVoltage == device.ratedVoltage &&
+                    parsedWidth == device.widthMm &&
+                    parsedHeight == device.heightMm &&
+                    parsedDepth == device.depthMm
                 onSave(Device(
                     id = device?.id ?: 0L,
                     name = name.ifBlank { "Аппарат" },
@@ -2442,7 +2634,17 @@ private fun DeviceDialog(
                     row = device?.row ?: 0,
                     start = device?.start ?: 0,
                     terminalLabelsTop = parseTerminalLabelsInput(topTerminalLabels),
-                    terminalLabelsBottom = parseTerminalLabelsInput(bottomTerminalLabels)
+                    terminalLabelsBottom = parseTerminalLabelsInput(bottomTerminalLabels),
+                    series = series,
+                    article = article,
+                    ratedVoltage = ratedVoltage,
+                    widthMm = parsedWidth,
+                    heightMm = parsedHeight,
+                    depthMm = parsedDepth,
+                    dimensionNote = dimensionNote,
+                    sourceName = sourceName,
+                    sourceUrl = sourceUrl,
+                    catalogVerified = catalogueFieldsUnchanged
                 ))
             }) { Text("Сохранить") }
         },
