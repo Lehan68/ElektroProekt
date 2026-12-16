@@ -69,12 +69,21 @@ private data class PlanElement(
     val wall: String = ""
 )
 
+private data class PlanCable(
+    val id: Long,
+    val fromElementId: Long,
+    val toElementId: Long,
+    val groupName: String,
+    val deviceId: Long? = null
+)
+
 private data class RoomPlan(
     val id: Long = 1L,
     val name: String = "Комната 1",
     val width: Float = 4.2f,
     val height: Float = 3.6f,
-    val elements: List<PlanElement> = emptyList()
+    val elements: List<PlanElement> = emptyList(),
+    val cables: List<PlanCable> = emptyList()
 )
 
 private data class ApartmentPlan(
@@ -131,10 +140,23 @@ private fun roomToJson(room: RoomPlan) = JSONObject().apply {
         })
     }
     put("elements", items)
+    val connections = JSONArray()
+    room.cables.forEach { cable ->
+        connections.put(JSONObject().apply {
+            put("id", cable.id)
+            put("fromElementId", cable.fromElementId)
+            put("toElementId", cable.toElementId)
+            put("groupName", cable.groupName)
+            if (cable.deviceId == null) put("deviceId", JSONObject.NULL)
+            else put("deviceId", cable.deviceId)
+        })
+    }
+    put("cables", connections)
 }
 
 private fun parseRoom(root: JSONObject, index: Int): RoomPlan {
     val elements = root.optJSONArray("elements") ?: JSONArray()
+    val connections = root.optJSONArray("cables") ?: JSONArray()
     return RoomPlan(
         id = root.optLong("id", index.toLong() + 1).coerceAtLeast(1L),
         name = root.optString("name", "Комната ${index + 1}").ifBlank { "Комната ${index + 1}" },
@@ -149,6 +171,22 @@ private fun parseRoom(root: JSONObject, index: Int): RoomPlan {
                     y = item.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f),
                     type = item.optString("type", "Розетка"),
                     wall = item.optString("wall", "")
+                ))
+            }
+        },
+        cables = buildList {
+            for (i in 0 until connections.length()) {
+                val item = connections.optJSONObject(i) ?: continue
+                val fromId = item.optLong("fromElementId", -1L)
+                val toId = item.optLong("toElementId", -1L)
+                if (fromId == toId || fromId < 0L || toId < 0L) continue
+                add(PlanCable(
+                    id = item.optLong("id", i.toLong() + 1).coerceAtLeast(1L),
+                    fromElementId = fromId,
+                    toElementId = toId,
+                    groupName = item.optString("groupName", "Группа 1"),
+                    deviceId = if (item.has("deviceId") && !item.isNull("deviceId"))
+                        item.optLong("deviceId") else null
                 ))
             }
         }
@@ -399,7 +437,7 @@ private fun ElectroApp() {
                 TopAppBar(title = {
                     Column {
                         Text("ЭлектроПроект", fontWeight = FontWeight.Bold)
-                        Text("Проектирование электрики · v0.5",
+                        Text("Проектирование электрики · v0.6",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -466,6 +504,7 @@ private fun ElectroApp() {
                     onChange = { apartmentPlan = it },
                     nextElementId = { nextPlanElementId++ },
                     nextRoomId = { nextRoomId++ },
+                    devices = devices,
                     onExport = { exportLauncher.launch("ElektroProekt-project.json") },
                     onImport = { importLauncher.launch(arrayOf("application/json", "text/json", "text/plain")) },
                     message = message
@@ -849,6 +888,7 @@ private fun PlanPage(
     onChange: (ApartmentPlan) -> Unit,
     nextElementId: () -> Long,
     nextRoomId: () -> Long,
+    devices: List<Device>,
     onExport: () -> Unit,
     onImport: () -> Unit,
     message: String
@@ -859,6 +899,9 @@ private fun PlanPage(
     var roomName by remember(plan.id, plan.name) { mutableStateOf(plan.name) }
     var widthText by remember(plan.id, plan.width) { mutableStateOf(plan.width.toString()) }
     var heightText by remember(plan.id, plan.height) { mutableStateOf(plan.height.toString()) }
+    var cableGroupName by remember(plan.id) { mutableStateOf("Группа 1") }
+    var pendingCableStart by remember(plan.id) { mutableStateOf<Long?>(null) }
+    var menuCableId by remember { mutableStateOf<Long?>(null) }
 
     fun updateRoom(updated: RoomPlan) {
         onChange(apartment.copy(
@@ -883,12 +926,8 @@ private fun PlanPage(
                 Text("Экспорт сохраняет щит и все комнаты в один JSON-файл. Импорт заменяет открытый проект данными из файла.",
                     style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = onExport, modifier = Modifier.weight(1f)) {
-                        Text("Экспорт")
-                    }
-                    OutlinedButton(onClick = onImport, modifier = Modifier.weight(1f)) {
-                        Text("Импорт")
-                    }
+                    Button(onClick = onExport, modifier = Modifier.weight(1f)) { Text("Экспорт") }
+                    OutlinedButton(onClick = onImport, modifier = Modifier.weight(1f)) { Text("Импорт") }
                 }
                 if (message.isNotBlank()) {
                     Text(message, color = MaterialTheme.colorScheme.primary,
@@ -918,10 +957,7 @@ private fun PlanPage(
                     Button(
                         onClick = {
                             val id = nextRoomId()
-                            val room = RoomPlan(
-                                id = id,
-                                name = "Комната ${apartment.rooms.size + 1}"
-                            )
+                            val room = RoomPlan(id = id, name = "Комната ${apartment.rooms.size + 1}")
                             onChange(apartment.copy(
                                 rooms = apartment.rooms + room,
                                 selectedRoomId = id
@@ -988,41 +1024,60 @@ private fun PlanPage(
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("Применить размеры") }
-                Text("Допустимый диапазон: от 1 до 30 метров.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
-        Text("Выбери элемент, затем нажми на чертёж. Дверь и окно привязываются к ближайшей стене.",
-            style = MaterialTheme.typography.bodySmall)
-        val tools = listOf("Розетка", "Выключатель", "Светильник", "Коробка", "Дверь", "Окно")
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Элементы", style = MaterialTheme.typography.titleMedium)
+        val tools = listOf("Розетка", "Выключатель", "Светильник", "Коробка", "Дверь", "Окно", "Кабель")
+        tools.chunked(4).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                tools.take(3).forEach { kind ->
+                row.forEach { kind ->
                     FilterChip(
                         selected = selected == kind,
-                        onClick = { selected = kind },
+                        onClick = {
+                            selected = kind
+                            if (kind != "Кабель") pendingCableStart = null
+                        },
                         label = { Text(kind) }
                     )
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                tools.drop(3).forEach { kind ->
-                    FilterChip(
-                        selected = selected == kind,
-                        onClick = { selected = kind },
-                        label = { Text(kind) }
+        }
+
+        if (selected == "Кабель") {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = cableGroupName,
+                        onValueChange = { cableGroupName = it.take(40) },
+                        label = { Text("Название линии / группы") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
+                    Text(
+                        if (pendingCableStart == null)
+                            "Нажми на первую электрическую точку, затем на вторую."
+                        else
+                            "Начало выбрано. Теперь нажми на конечную точку.",
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text("Соединять можно розетки, выключатели, светильники и коробки.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+        } else {
+            Text("Выбери символ и нажми на чертёж, чтобы разместить его. Дверь и окно привязываются к ближайшей стене.",
+                style = MaterialTheme.typography.bodySmall)
         }
 
         Canvas(
             Modifier.fillMaxWidth()
                 .height(330.dp)
                 .background(Color(0xFF202832), RoundedCornerShape(8.dp))
-                .pointerInput(selected, plan.id, plan.width, plan.height) {
+                .pointerInput(selected, plan.id, plan.width, plan.height,
+                    plan.elements, pendingCableStart, cableGroupName) {
                     detectTapGestures { point ->
                         val rect = calculateRoomRect(
                             size.width.toFloat(), size.height.toFloat(), plan.width, plan.height
@@ -1031,7 +1086,42 @@ private fun PlanPage(
                         val y = ((point.y - rect.top) / rect.height).coerceIn(0f, 1f)
                         if (point.x in rect.left..(rect.left + rect.width) &&
                             point.y in rect.top..(rect.top + rect.height)) {
-                            if (selected == "Дверь" || selected == "Окно") {
+                            if (selected == "Кабель") {
+                                val candidate = plan.elements
+                                    .filter { it.type !in listOf("Дверь", "Окно") }
+                                    .map { element ->
+                                        val ex = rect.left + element.x * rect.width
+                                        val ey = rect.top + element.y * rect.height
+                                        val dx = point.x - ex
+                                        val dy = point.y - ey
+                                        element to (dx * dx + dy * dy)
+                                    }
+                                    .minByOrNull { it.second }
+                                    ?.takeIf { it.second <= 38f * 38f }?.first
+
+                                if (candidate != null) {
+                                    val firstId = pendingCableStart
+                                    if (firstId == null) {
+                                        pendingCableStart = candidate.id
+                                    } else if (firstId == candidate.id) {
+                                        pendingCableStart = null
+                                    } else {
+                                        val alreadyExists = plan.cables.any {
+                                            (it.fromElementId == firstId && it.toElementId == candidate.id) ||
+                                                (it.fromElementId == candidate.id && it.toElementId == firstId)
+                                        }
+                                        if (!alreadyExists && cableGroupName.isNotBlank()) {
+                                            updateRoom(plan.copy(cables = plan.cables + PlanCable(
+                                                id = nextElementId(),
+                                                fromElementId = firstId,
+                                                toElementId = candidate.id,
+                                                groupName = cableGroupName.trim()
+                                            )))
+                                        }
+                                        pendingCableStart = null
+                                    }
+                                }
+                            } else if (selected == "Дверь" || selected == "Окно") {
                                 val distances = listOf(
                                     (y * plan.height) to "Север",
                                     ((1f - y) * plan.height) to "Юг",
@@ -1069,12 +1159,21 @@ private fun PlanPage(
                 drawLine(gridColor, Offset(rect.left, gy), Offset(rect.left + rect.width, gy), 1f)
                 gy += stepY
             }
-            drawRect(
-                roomColor,
-                Offset(rect.left, rect.top),
-                Size(rect.width, rect.height),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(5f)
-            )
+            drawRect(roomColor, Offset(rect.left, rect.top), Size(rect.width, rect.height),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(5f))
+
+            plan.cables.forEach { cable ->
+                val from = plan.elements.firstOrNull { it.id == cable.fromElementId }
+                val to = plan.elements.firstOrNull { it.id == cable.toElementId }
+                if (from != null && to != null) {
+                    drawLine(
+                        Color(0xFF36CFA1),
+                        Offset(rect.left + from.x * rect.width, rect.top + from.y * rect.height),
+                        Offset(rect.left + to.x * rect.width, rect.top + to.y * rect.height),
+                        strokeWidth = 3.5f
+                    )
+                }
+            }
 
             plan.elements.forEach { element ->
                 val px = rect.left + element.x * rect.width
@@ -1123,6 +1222,10 @@ private fun PlanPage(
                     drawCircle(color, radius, Offset(px, py))
                     drawCircle(Color.White, radius, Offset(px, py),
                         style = androidx.compose.ui.graphics.drawscope.Stroke(2f))
+                    if (pendingCableStart == element.id) {
+                        drawCircle(Color(0xFF36CFA1), 15f, Offset(px, py),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(2.5f))
+                    }
                 }
             }
         }
@@ -1131,7 +1234,68 @@ private fun PlanPage(
             Text("Ширина: ${plan.width} м", style = MaterialTheme.typography.labelSmall)
             Text("Длина: ${plan.height} м", style = MaterialTheme.typography.labelSmall)
         }
-        Text("Элементы в комнате: ${plan.elements.size}",
+
+        Text("Кабельные соединения · ${plan.cables.size}",
+            style = MaterialTheme.typography.titleMedium)
+        if (plan.cables.isEmpty()) {
+            Text("Выбери режим «Кабель» и последовательно нажми на две электрические точки.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        plan.cables.forEach { cable ->
+            val from = plan.elements.firstOrNull { it.id == cable.fromElementId }
+            val to = plan.elements.firstOrNull { it.id == cable.toElementId }
+            val linkedDevice = devices.firstOrNull { it.id == cable.deviceId }
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(cable.groupName, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "${from?.type ?: "Точка"} → ${to?.type ?: "Точка"} · ${linkedDevice?.name ?: "Аппарат не назначен"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box {
+                            TextButton(onClick = { menuCableId = cable.id }) {
+                                Text(if (linkedDevice == null) "Назначить аппарат щита"
+                                    else "Аппарат: Q${linkedDevice.id}")
+                            }
+                            DropdownMenu(
+                                expanded = menuCableId == cable.id,
+                                onDismissRequest = { menuCableId = null }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Не назначен") },
+                                    onClick = {
+                                        updateRoom(plan.copy(cables = plan.cables.map {
+                                            if (it.id == cable.id) it.copy(deviceId = null) else it
+                                        }))
+                                        menuCableId = null
+                                    }
+                                )
+                                devices.forEach { device ->
+                                    DropdownMenuItem(
+                                        text = { Text("Q${device.id} · ${device.name}") },
+                                        onClick = {
+                                            updateRoom(plan.copy(cables = plan.cables.map {
+                                                if (it.id == cable.id) it.copy(deviceId = device.id) else it
+                                            }))
+                                            menuCableId = null
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = {
+                            updateRoom(plan.copy(cables = plan.cables.filterNot { it.id == cable.id }))
+                        }) { Text("Удалить линию") }
+                    }
+                }
+            }
+        }
+
+        Text("Элементы комнаты · ${plan.elements.size}",
             style = MaterialTheme.typography.titleMedium)
         plan.elements.forEach { element ->
             Card(Modifier.fillMaxWidth()) {
@@ -1145,17 +1309,18 @@ private fun PlanPage(
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     TextButton(onClick = {
-                        updateRoom(plan.copy(elements = plan.elements.filterNot { it.id == element.id }))
+                        updateRoom(plan.copy(
+                            elements = plan.elements.filterNot { it.id == element.id },
+                            cables = plan.cables.filterNot {
+                                it.fromElementId == element.id || it.toElementId == element.id
+                            }
+                        ))
+                        if (pendingCableStart == element.id) pendingCableStart = null
                     }) { Text("Удалить") }
                 }
             }
         }
-        if (plan.elements.isEmpty()) {
-            Text("Нажми на чертёж, чтобы добавить первый элемент.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall)
-        }
-        Text("Экспорт/импорт сохраняет состав щита и план квартиры. Кабельные трассы, точные размеры проёмов и инженерные проверки ещё не реализованы. Не используй чертёж как готовый монтажный проект.",
+        Text("Линии показывают только графические соединения точек. Фактическая трасса, длина, способ прокладки, сечение, токовая нагрузка, падение напряжения и согласование защиты не рассчитываются. Не используй чертёж как готовый монтажный проект.",
             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
     }
 }
