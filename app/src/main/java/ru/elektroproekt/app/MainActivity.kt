@@ -1403,8 +1403,8 @@ private fun ElectroApp() {
                     nextCableId = { nextPlanElementId++ }
                 )
                 Page.AI -> AiPage(
-                    Modifier.padding(padding), context, devices.toList(),
-                    apartmentPlan, busConfiguration, panelConnections
+                    Modifier.padding(padding), context, activeProjectId, activeProject.name,
+                    devices.toList(), apartmentPlan, busConfiguration, panelConnections
                 )
             }
         }
@@ -4932,6 +4932,8 @@ private fun buildChatGptProjectContext(
 private fun AiPage(
     modifier: Modifier,
     context: Context,
+    projectId: String,
+    projectName: String,
     devices: List<Device>,
     apartmentPlan: ApartmentPlan,
     busConfiguration: BusConfiguration,
@@ -4942,14 +4944,17 @@ private fun AiPage(
     var selectedModel by remember { mutableStateOf("") }
     var modelMenuOpen by remember { mutableStateOf(false) }
     var question by remember { mutableStateOf("") }
-    var messages by remember { mutableStateOf(ChatGptPlanClient.loadHistory(context)) }
+    var messages by remember(projectId) {
+        mutableStateOf(ChatGptPlanClient.loadHistory(context, projectId))
+    }
     var status by remember { mutableStateOf("") }
     var authLoading by remember { mutableStateOf(false) }
     var modelLoading by remember { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
 
-    val projectContext = remember(devices, apartmentPlan, busConfiguration, panelConnections) {
-        buildChatGptProjectContext(devices, apartmentPlan, busConfiguration, panelConnections)
+    val projectContext = remember(projectName, devices, apartmentPlan, busConfiguration, panelConnections) {
+        "Название проекта: " + projectName + "\n\n" +
+            buildChatGptProjectContext(devices, apartmentPlan, busConfiguration, panelConnections)
     }
 
     LaunchedEffect(account?.clientId, account?.canUsePlan) {
@@ -5059,7 +5064,7 @@ private fun AiPage(
                                 models = emptyList()
                                 selectedModel = ""
                                 messages = emptyList()
-                                ChatGptPlanClient.clearHistory(context)
+                                ChatGptPlanClient.clearHistory(context, projectId)
                                 status = message
                             }
                             status = "Отключаю аккаунт…"
@@ -5148,7 +5153,7 @@ private fun AiPage(
                 enabled = !sending,
                 onClick = {
                     messages = emptyList()
-                    ChatGptPlanClient.clearHistory(context)
+                    ChatGptPlanClient.clearHistory(context, projectId)
                 }
             ) {
                 Text("Очистить диалог")
@@ -5173,7 +5178,7 @@ private fun AiPage(
                         "Проведи первичный разбор текущего проекта: перечисли, что задано, найди неполные данные и составь список проверок перед монтажом."
                     }
                     val history = (messages + ChatGptTurn("user", prompt)).takeLast(16)
-                    ChatGptPlanClient.saveHistory(context, history)
+                    ChatGptPlanClient.saveHistory(context, projectId, history)
                     messages = history + ChatGptTurn("assistant", "")
                     question = ""
                     sending = true
@@ -5196,7 +5201,7 @@ private fun AiPage(
                         onFinished = { result ->
                             sending = false
                             result.onSuccess {
-                                status = if (ChatGptPlanClient.saveHistory(context, messages)) {
+                                status = if (ChatGptPlanClient.saveHistory(context, projectId, messages)) {
                                     "Ответ получен. Зашифрованная история сохранена на устройстве."
                                 } else {
                                     "Ответ получен, но не удалось сохранить историю на устройстве."
@@ -5211,7 +5216,7 @@ private fun AiPage(
                                     )
                                     messages = current
                                 }
-                                ChatGptPlanClient.saveHistory(context, messages)
+                                ChatGptPlanClient.saveHistory(context, projectId, messages)
                                 status = message
                             }
                         }
