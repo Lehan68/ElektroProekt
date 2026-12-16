@@ -989,22 +989,40 @@ private fun buildProjectReportPdf(
 
         val orderedDevices = devices.sortedWith(compareBy<Device> { it.row }.thenBy { it.start })
         val deviceRows = orderedDevices.mapIndexed { index, device ->
+            val modelAndArticle = buildString {
+                append(device.manufacturer)
+                if (device.series.isNotBlank()) append(" " + device.series)
+                append(" " + device.model)
+                if (device.article.isNotBlank()) append(" / " + device.article)
+            }
+            val parameters = buildString {
+                append(device.current + " А; " + device.poles + "P")
+                if (device.curve.isNotBlank()) append("; " + device.curve)
+                if (device.breaking.isNotBlank()) append("; " + device.breaking + " кА")
+                if (device.ratedVoltage.isNotBlank()) append("; " + device.ratedVoltage)
+                append(if (device.catalogVerified) "; данные по каталогу" else "; ручной ввод / шаблон")
+            }
+            val dimensions = if (device.widthMm > 0f && device.heightMm > 0f && device.depthMm > 0f) {
+                device.heightMm.toString() + "×" + device.depthMm + "×" + device.widthMm + " мм"
+            } else {
+                "не указаны"
+            }
             listOf(
                 "Q" + (index + 1),
                 device.name,
                 device.type,
-                device.manufacturer + " " + device.model,
-                device.current + " А; " + device.poles + "P; " +
-                    device.curve.ifBlank { "—" } + "; " + device.residual.ifBlank { "—" } + " мА",
+                modelAndArticle,
+                parameters,
+                dimensions,
                 "Ряд " + (device.row + 1) + "; мод. " + (device.start + 1) +
                     "–" + (device.start + device.modules)
             )
         }
         table(
             "Ведомость аппаратов",
-            listOf("Поз.", "Наименование", "Тип", "Производитель / модель", "Параметры", "Положение"),
+            listOf("Поз.", "Наименование", "Тип", "Модель / артикул", "Параметры", "Габариты В×Г×Ш", "Положение"),
             deviceRows,
-            listOf(30f, 92f, 48f, 105f, 128f, 120f)
+            listOf(24f, 76f, 38f, 110f, 100f, 80f, 100f)
         )
 
         val roomNames = apartment.rooms.associateBy { it.id }
