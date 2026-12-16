@@ -292,52 +292,6 @@ private fun defaultDevices() = listOf(
         "2", "", "", "A", "30", "Группы", 0, 2)
 )
 
-private fun loadDevices(context: Context): List<Device> {
-    val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        .getString(KEY_DEVICES, null) ?: return defaultDevices()
-    return runCatching {
-        val array = JSONArray(raw)
-        buildList {
-            for (i in 0 until array.length()) {
-                val o = array.getJSONObject(i)
-                add(Device(
-                    id = o.optLong("id", i.toLong() + 1),
-                    name = o.optString("name", "Аппарат"),
-                    type = o.optString("type", "Автомат"),
-                    manufacturer = o.optString("manufacturer", ""),
-                    model = o.optString("model", "Артикул не указан"),
-                    current = o.optString("current", ""),
-                    modules = o.optInt("modules", 1).coerceIn(1, MODULES_PER_ROW),
-                    poles = o.optString("poles", ""),
-                    curve = o.optString("curve", ""),
-                    breaking = o.optString("breaking", ""),
-                    diffType = o.optString("diffType", ""),
-                    residual = o.optString("residual", ""),
-                    line = o.optString("line", ""),
-                    row = o.optInt("row", 0).coerceIn(0, ROWS - 1),
-                    start = o.optInt("start", 0).coerceIn(0, MODULES_PER_ROW - 1)
-                ))
-            }
-        }
-    }.getOrElse { defaultDevices() }
-}
-
-private fun saveDevices(context: Context, devices: List<Device>) {
-    val array = JSONArray()
-    devices.forEach { d ->
-        array.put(JSONObject().apply {
-            put("id", d.id); put("name", d.name); put("type", d.type)
-            put("manufacturer", d.manufacturer); put("model", d.model); put("current", d.current)
-            put("modules", d.modules); put("poles", d.poles); put("curve", d.curve)
-            put("breaking", d.breaking); put("diffType", d.diffType)
-            put("residual", d.residual); put("line", d.line)
-            put("row", d.row); put("start", d.start)
-        })
-    }
-    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        .edit().putString(KEY_DEVICES, array.toString()).apply()
-}
-
 private fun isFree(
     devices: List<Device>, movingId: Long, row: Int, start: Int, width: Int
 ): Boolean {
@@ -373,9 +327,13 @@ private fun ElectroApp() {
     val devices = remember(context) {
         mutableStateListOf<Device>().apply { addAll(loadDevices(context)) }
     }
-    var roomPlan by remember(context) { mutableStateOf(loadRoomPlan(context)) }
-    var nextPlanId by remember {
-        mutableLongStateOf((roomPlan.elements.maxOfOrNull { it.id } ?: 0L) + 1L)
+    var apartmentPlan by remember(context) { mutableStateOf(loadApartmentPlan(context)) }
+    var nextPlanElementId by remember {
+        mutableLongStateOf((apartmentPlan.rooms.flatMap { it.elements }
+            .maxOfOrNull { it.id } ?: 0L) + 1L)
+    }
+    var nextRoomId by remember {
+        mutableLongStateOf((apartmentPlan.rooms.maxOfOrNull { it.id } ?: 0L) + 1L)
     }
     var nextId by remember { mutableLongStateOf((devices.maxOfOrNull { it.id } ?: 0L) + 1L) }
     var page by remember { mutableStateOf(Page.BOARD) }
@@ -383,7 +341,48 @@ private fun ElectroApp() {
     var message by remember { mutableStateOf("") }
 
     LaunchedEffect(devices.toList()) { saveDevices(context, devices.toList()) }
-    LaunchedEffect(roomPlan) { saveRoomPlan(context, roomPlan) }
+    LaunchedEffect(apartmentPlan) { saveApartmentPlan(context, apartmentPlan) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val json = exportProjectJson(devices.toList(), apartmentPlan)
+                context.contentResolver.openOutputStream(uri)?.use { stream ->
+                    stream.write(json.toByteArray(Charsets.UTF_8))
+                } ?: error("Не удалось открыть файл для записи")
+            }.onSuccess {
+                message = "Проект экспортирован в JSON"
+            }.onFailure {
+                message = "Ошибка экспорта: ${it.message ?: "неизвестная ошибка"}"
+            }
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val imported = runCatching {
+                val raw = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)
+                    ?.use { it.readText() } ?: error("Не удалось прочитать файл")
+                importProjectJson(raw) ?: error("Неверный формат или версия файла проекта")
+            }.getOrNull()
+            if (imported == null) {
+                message = "Не удалось импортировать проект. Проверь JSON-файл."
+            } else {
+                devices.clear()
+                devices.addAll(imported.devices)
+                apartmentPlan = imported.apartment
+                nextId = (devices.maxOfOrNull { it.id } ?: 0L) + 1L
+                nextRoomId = (apartmentPlan.rooms.maxOfOrNull { it.id } ?: 0L) + 1L
+                nextPlanElementId = (apartmentPlan.rooms.flatMap { it.elements }
+                    .maxOfOrNull { it.id } ?: 0L) + 1L
+                message = "Проект импортирован"
+            }
+        }
+    }
 
     fun move(id: Long, row: Int, start: Int): Boolean {
         val index = devices.indexOfFirst { it.id == id }
@@ -400,7 +399,7 @@ private fun ElectroApp() {
                 TopAppBar(title = {
                     Column {
                         Text("ЭлектроПроект", fontWeight = FontWeight.Bold)
-                        Text("Проектирование электрики · v0.4",
+                        Text("Проектирование электрики · v0.5",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -463,9 +462,13 @@ private fun ElectroApp() {
                 )
                 Page.PLAN -> PlanPage(
                     Modifier.padding(padding),
-                    plan = roomPlan,
-                    onChange = { roomPlan = it },
-                    nextElementId = { nextPlanId++ }
+                    apartment = apartmentPlan,
+                    onChange = { apartmentPlan = it },
+                    nextElementId = { nextPlanElementId++ },
+                    nextRoomId = { nextRoomId++ },
+                    onExport = { exportLauncher.launch("ElektroProekt-project.json") },
+                    onImport = { importLauncher.launch(arrayOf("application/json", "text/json", "text/plain")) },
+                    message = message
                 )
                 Page.SCHEME -> SchemePage(Modifier.padding(padding), devices)
                 Page.AI -> AiPage(Modifier.padding(padding))
@@ -842,13 +845,27 @@ private fun DeviceDialog(
 @Composable
 private fun PlanPage(
     modifier: Modifier,
-    plan: RoomPlan,
-    onChange: (RoomPlan) -> Unit,
-    nextElementId: () -> Long
+    apartment: ApartmentPlan,
+    onChange: (ApartmentPlan) -> Unit,
+    nextElementId: () -> Long,
+    nextRoomId: () -> Long,
+    onExport: () -> Unit,
+    onImport: () -> Unit,
+    message: String
 ) {
+    val plan = apartment.rooms.firstOrNull { it.id == apartment.selectedRoomId }
+        ?: apartment.rooms.firstOrNull() ?: RoomPlan()
     var selected by remember { mutableStateOf("Розетка") }
-    var widthText by remember(plan.width) { mutableStateOf(plan.width.toString()) }
-    var heightText by remember(plan.height) { mutableStateOf(plan.height.toString()) }
+    var roomName by remember(plan.id, plan.name) { mutableStateOf(plan.name) }
+    var widthText by remember(plan.id, plan.width) { mutableStateOf(plan.width.toString()) }
+    var heightText by remember(plan.id, plan.height) { mutableStateOf(plan.height.toString()) }
+
+    fun updateRoom(updated: RoomPlan) {
+        onChange(apartment.copy(
+            rooms = apartment.rooms.map { if (it.id == updated.id) updated else it },
+            selectedRoomId = updated.id
+        ))
+    }
 
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -856,12 +873,95 @@ private fun PlanPage(
     ) {
         Text("ПЛАН КВАРТИРЫ · 2D", color = MaterialTheme.colorScheme.primary,
             style = MaterialTheme.typography.labelLarge)
-        Text("Размеры комнаты задаются в метрах. Чертёж сохраняется на телефоне.",
+        Text("В квартире можно вести несколько комнат. Размеры и элементы сохраняются отдельно.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
+
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Размеры комнаты", style = MaterialTheme.typography.titleMedium)
+                Text("Файл проекта", style = MaterialTheme.typography.titleMedium)
+                Text("Экспорт сохраняет щит и все комнаты в один JSON-файл. Импорт заменяет открытый проект данными из файла.",
+                    style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onExport, modifier = Modifier.weight(1f)) {
+                        Text("Экспорт")
+                    }
+                    OutlinedButton(onClick = onImport, modifier = Modifier.weight(1f)) {
+                        Text("Импорт")
+                    }
+                }
+                if (message.isNotBlank()) {
+                    Text(message, color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Комнаты квартиры · ${apartment.rooms.size}",
+                    style = MaterialTheme.typography.titleMedium)
+                apartment.rooms.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        pair.forEach { room ->
+                            FilterChip(
+                                selected = room.id == plan.id,
+                                onClick = {
+                                    onChange(apartment.copy(selectedRoomId = room.id))
+                                },
+                                label = { Text(room.name, maxLines = 1) }
+                            )
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            val id = nextRoomId()
+                            val room = RoomPlan(
+                                id = id,
+                                name = "Комната ${apartment.rooms.size + 1}"
+                            )
+                            onChange(apartment.copy(
+                                rooms = apartment.rooms + room,
+                                selectedRoomId = id
+                            ))
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("+ Комната") }
+                    OutlinedButton(
+                        onClick = {
+                            if (apartment.rooms.size > 1) {
+                                val remaining = apartment.rooms.filterNot { it.id == plan.id }
+                                onChange(apartment.copy(
+                                    rooms = remaining,
+                                    selectedRoomId = remaining.first().id
+                                ))
+                            }
+                        },
+                        enabled = apartment.rooms.size > 1,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Удалить комнату") }
+                }
+                OutlinedTextField(
+                    value = roomName,
+                    onValueChange = { roomName = it.take(32) },
+                    label = { Text("Название выбранной комнаты") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(
+                    onClick = {
+                        if (roomName.isNotBlank()) updateRoom(plan.copy(name = roomName.trim()))
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Сохранить название") }
+            }
+        }
+
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Размеры: ${plan.name}", style = MaterialTheme.typography.titleMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = widthText,
@@ -883,7 +983,7 @@ private fun PlanPage(
                         val w = widthText.replace(',', '.').toFloatOrNull()
                         val h = heightText.replace(',', '.').toFloatOrNull()
                         if (w != null && h != null && w in 1f..30f && h in 1f..30f) {
-                            onChange(plan.copy(width = w, height = h))
+                            updateRoom(plan.copy(width = w, height = h))
                         }
                     },
                     modifier = Modifier.fillMaxWidth()
@@ -922,7 +1022,7 @@ private fun PlanPage(
             Modifier.fillMaxWidth()
                 .height(330.dp)
                 .background(Color(0xFF202832), RoundedCornerShape(8.dp))
-                .pointerInput(selected, plan.width, plan.height) {
+                .pointerInput(selected, plan.id, plan.width, plan.height) {
                     detectTapGestures { point ->
                         val rect = calculateRoomRect(
                             size.width.toFloat(), size.height.toFloat(), plan.width, plan.height
@@ -945,9 +1045,9 @@ private fun PlanPage(
                                     "Запад" -> PlanElement(nextElementId(), 0f, y, selected, wall)
                                     else -> PlanElement(nextElementId(), 1f, y, selected, wall)
                                 }
-                                onChange(plan.copy(elements = plan.elements + element))
+                                updateRoom(plan.copy(elements = plan.elements + element))
                             } else {
-                                onChange(plan.copy(elements = plan.elements +
+                                updateRoom(plan.copy(elements = plan.elements +
                                     PlanElement(nextElementId(), x, y, selected)))
                             }
                         }
@@ -1031,9 +1131,9 @@ private fun PlanPage(
             Text("Ширина: ${plan.width} м", style = MaterialTheme.typography.labelSmall)
             Text("Длина: ${plan.height} м", style = MaterialTheme.typography.labelSmall)
         }
-        Text("Элементы на плане: ${plan.elements.size}",
+        Text("Элементы в комнате: ${plan.elements.size}",
             style = MaterialTheme.typography.titleMedium)
-        plan.elements.forEachIndexed { index, element ->
+        plan.elements.forEach { element ->
             Card(Modifier.fillMaxWidth()) {
                 Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically) {
@@ -1045,7 +1145,7 @@ private fun PlanPage(
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     TextButton(onClick = {
-                        onChange(plan.copy(elements = plan.elements.filterNot { it.id == element.id }))
+                        updateRoom(plan.copy(elements = plan.elements.filterNot { it.id == element.id }))
                     }) { Text("Удалить") }
                 }
             }
@@ -1055,7 +1155,7 @@ private fun PlanPage(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall)
         }
-        Text("План и размеры сохраняются на телефоне. Кабельные трассы, толщины стен и точные размеры проёмов будут добавлены отдельным этапом. Чертёж пока не является рабочим проектом для монтажа.",
+        Text("Экспорт/импорт сохраняет состав щита и план квартиры. Кабельные трассы, точные размеры проёмов и инженерные проверки ещё не реализованы. Не используй чертёж как готовый монтажный проект.",
             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
     }
 }
