@@ -1,10 +1,13 @@
 package ru.elektroproekt.app
 
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -19,149 +22,461 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.roundToInt
+
+private const val ROWS = 2
+private const val MODULES_PER_ROW = 12
+private const val PREFS = "electro_project"
+private const val KEY_DEVICES = "devices"
 
 private enum class Page(val label: String, val icon: String) {
     BOARD("Щит", "▦"), PLAN("План", "⌂"), SCHEME("Схема", "≡"), AI("AI", "✦")
 }
-private data class Device(val name: String, val type: String, val current: String, val modules: Int)
-private data class SymbolPoint(val x: Float, val y: Float, val type: String)
+
+private data class Device(
+    val id: Long,
+    val name: String,
+    val type: String,
+    val manufacturer: String,
+    val current: String,
+    val modules: Int,
+    val poles: String,
+    val curve: String,
+    val breaking: String,
+    val diffType: String,
+    val residual: String,
+    val line: String,
+    val row: Int,
+    val start: Int
+)
+
+private data class PlanSymbol(val x: Float, val y: Float, val type: String)
+
+private fun defaultDevices() = listOf(
+    Device(1, "Вводной автомат", "Автомат", "Systeme Electric", "25", 2,
+        "2", "C", "6", "", "", "Ввод", 0, 0),
+    Device(2, "Защита группы", "УЗО", "Systeme Electric", "40", 2,
+        "2", "", "", "A", "30", "Группы", 0, 2)
+)
+
+private fun loadDevices(context: Context): List<Device> {
+    val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .getString(KEY_DEVICES, null) ?: return defaultDevices()
+    return runCatching {
+        val array = JSONArray(raw)
+        buildList {
+            for (i in 0 until array.length()) {
+                val o = array.getJSONObject(i)
+                add(Device(
+                    id = o.optLong("id", i.toLong() + 1),
+                    name = o.optString("name", "Аппарат"),
+                    type = o.optString("type", "Автомат"),
+                    manufacturer = o.optString("manufacturer", ""),
+                    current = o.optString("current", ""),
+                    modules = o.optInt("modules", 1).coerceIn(1, MODULES_PER_ROW),
+                    poles = o.optString("poles", ""),
+                    curve = o.optString("curve", ""),
+                    breaking = o.optString("breaking", ""),
+                    diffType = o.optString("diffType", ""),
+                    residual = o.optString("residual", ""),
+                    line = o.optString("line", ""),
+                    row = o.optInt("row", 0).coerceIn(0, ROWS - 1),
+                    start = o.optInt("start", 0).coerceIn(0, MODULES_PER_ROW - 1)
+                ))
+            }
+        }
+    }.getOrElse { defaultDevices() }
+}
+
+private fun saveDevices(context: Context, devices: List<Device>) {
+    val array = JSONArray()
+    devices.forEach { d ->
+        array.put(JSONObject().apply {
+            put("id", d.id); put("name", d.name); put("type", d.type)
+            put("manufacturer", d.manufacturer); put("current", d.current)
+            put("modules", d.modules); put("poles", d.poles); put("curve", d.curve)
+            put("breaking", d.breaking); put("diffType", d.diffType)
+            put("residual", d.residual); put("line", d.line)
+            put("row", d.row); put("start", d.start)
+        })
+    }
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .edit().putString(KEY_DEVICES, array.toString()).apply()
+}
+
+private fun isFree(
+    devices: List<Device>, movingId: Long, row: Int, start: Int, width: Int
+): Boolean {
+    if (row !in 0 until ROWS || width !in 1..MODULES_PER_ROW ||
+        start < 0 || start + width > MODULES_PER_ROW) return false
+    return devices.none { d ->
+        d.id != movingId && d.row == row &&
+            start < d.start + d.modules && d.start < start + width
+    }
+}
+
+private fun firstFree(devices: List<Device>, width: Int): Pair<Int, Int>? {
+    if (width !in 1..MODULES_PER_ROW) return null
+    for (row in 0 until ROWS) {
+        for (start in 0..MODULES_PER_ROW - width) {
+            if (isFree(devices, -1L, row, start, width)) return row to start
+        }
+    }
+    return null
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { ProjectApp() }
+        setContent { ElectroApp() }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ProjectApp() {
+private fun ElectroApp() {
+    val context = LocalContext.current
+    val devices = remember(context) {
+        mutableStateListOf<Device>().apply { addAll(loadDevices(context)) }
+    }
+    val planSymbols = remember { mutableStateListOf<PlanSymbol>() }
+    var nextId by remember { mutableLongStateOf((devices.maxOfOrNull { it.id } ?: 0L) + 1L) }
     var page by remember { mutableStateOf(Page.BOARD) }
-    val devices = remember { mutableStateListOf(
-        Device("Вводной автомат", "Автомат", "25", 2),
-        Device("Защита группы", "УЗО", "40", 2)
-    ) }
-    val points = remember { mutableStateListOf<SymbolPoint>() }
+    var editorId by remember { mutableStateOf<Long?>(null) }
+    var message by remember { mutableStateOf("") }
+
+    LaunchedEffect(devices.toList()) { saveDevices(context, devices.toList()) }
+
+    fun move(id: Long, row: Int, start: Int): Boolean {
+        val index = devices.indexOfFirst { it.id == id }
+        if (index < 0) return false
+        val old = devices[index]
+        if (!isFree(devices, id, row, start, old.modules)) return false
+        devices[index] = old.copy(row = row, start = start)
+        return true
+    }
+
     MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF70C7FF))) {
         Scaffold(
-            topBar = { TopAppBar(title = {
-                Column {
-                    Text("ЭлектроПроект", fontWeight = FontWeight.Bold)
-                    Text("Проектирование электрики", style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+            topBar = {
+                TopAppBar(title = {
+                    Column {
+                        Text("ЭлектроПроект", fontWeight = FontWeight.Bold)
+                        Text("Проектирование электрики · v0.2",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                })
+            },
+            bottomBar = {
+                NavigationBar {
+                    Page.entries.forEach { item ->
+                        NavigationBarItem(
+                            selected = page == item,
+                            onClick = { page = item },
+                            icon = { Text(item.icon, fontSize = 20.sp) },
+                            label = { Text(item.label) }
+                        )
+                    }
                 }
-            }) },
-            bottomBar = { NavigationBar {
-                Page.entries.forEach { item ->
-                    NavigationBarItem(selected = page == item, onClick = { page = item },
-                        icon = { Text(item.icon, fontSize = 20.sp) }, label = { Text(item.label) })
-                }
-            } }
+            }
         ) { padding ->
             when (page) {
-                Page.BOARD -> BoardPage(Modifier.padding(padding), devices)
-                Page.PLAN -> PlanPage(Modifier.padding(padding), points)
+                Page.BOARD -> BoardPage(
+                    Modifier.padding(padding), devices,
+                    onAdd = { editorId = -1L; message = "" },
+                    onEdit = { editorId = it.id; message = "" },
+                    onDelete = {
+                        devices.removeAll { d -> d.id == it.id }
+                        message = "Аппарат удалён"
+                    },
+                    onMove = { id, row, start ->
+                        val ok = move(id, row, start)
+                        message = if (ok) "Новое положение сохранено"
+                            else "Место занято или аппарат выходит за границы щита"
+                        ok
+                    },
+                    message = message
+                )
+                Page.PLAN -> PlanPage(Modifier.padding(padding), planSymbols)
                 Page.SCHEME -> SchemePage(Modifier.padding(padding), devices)
                 Page.AI -> AiPage(Modifier.padding(padding))
             }
         }
     }
+
+    val targetId = editorId
+    if (targetId != null) {
+        val currentDevice = devices.firstOrNull { it.id == targetId }
+        DeviceDialog(
+            device = currentDevice,
+            onDismiss = { editorId = null },
+            onSave = { draft ->
+                if (currentDevice == null) {
+                    val pos = firstFree(devices, draft.modules)
+                    if (pos == null) {
+                        message = "В щите нет свободного места для аппарата шириной ${draft.modules} мод."
+                    } else {
+                        devices.add(draft.copy(id = nextId++, row = pos.first, start = pos.second))
+                        message = "Аппарат добавлен"
+                    }
+                } else {
+                    val pos = if (isFree(devices, currentDevice.id, currentDevice.row,
+                            currentDevice.start, draft.modules)) {
+                        currentDevice.row to currentDevice.start
+                    } else {
+                        firstFree(devices.filterNot { it.id == currentDevice.id }, draft.modules)
+                    }
+                    if (pos == null) {
+                        message = "Не хватает свободных модулей для изменения ширины"
+                    } else {
+                        val index = devices.indexOfFirst { it.id == currentDevice.id }
+                        if (index >= 0) devices[index] = draft.copy(
+                            id = currentDevice.id, row = pos.first, start = pos.second
+                        )
+                        message = "Параметры аппарата сохранены"
+                    }
+                }
+                editorId = null
+            }
+        )
+    }
 }
 
 @Composable
-private fun BoardPage(modifier: Modifier, devices: SnapshotStateList<Device>) {
-    var add by remember { mutableStateOf(false) }
-    var name by remember { mutableStateOf("Новый аппарат") }
-    var type by remember { mutableStateOf("Автомат") }
-    var amps by remember { mutableStateOf("16") }
-    var modules by remember { mutableIntStateOf(1) }
-    val used = devices.sumOf { it.modules }
-    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+private fun BoardPage(
+    modifier: Modifier,
+    devices: SnapshotStateList<Device>,
+    onAdd: () -> Unit,
+    onEdit: (Device) -> Unit,
+    onDelete: (Device) -> Unit,
+    onMove: (Long, Int, Int) -> Boolean,
+    message: String
+) {
+    val occupied = devices.sumOf { it.modules }
+    val free = ROWS * MODULES_PER_ROW - occupied
+    Column(
+        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
         Text("КОНСТРУКТОР ЭЛЕКТРОЩИТА", color = MaterialTheme.colorScheme.primary,
             style = MaterialTheme.typography.labelLarge)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Stat("Аппараты", devices.size.toString(), Modifier.weight(1f))
-            Stat("Занято", "$used / 24", Modifier.weight(1f))
-            Stat("Свободно", (24 - used).coerceAtLeast(0).toString(), Modifier.weight(1f))
+            StatCard("Аппараты", devices.size.toString(), Modifier.weight(1f))
+            StatCard("Занято", "$occupied / 24", Modifier.weight(1f))
+            StatCard("Свободно", free.toString(), Modifier.weight(1f))
         }
-        Text("Корпус: 2 ряда по 12 модулей", style = MaterialTheme.typography.titleMedium)
-        PanelPicture(devices)
-        Button(onClick = { add = true }, modifier = Modifier.fillMaxWidth()) {
+        Text("Корпус: 2 ряда по 12 DIN-модулей", style = MaterialTheme.typography.titleMedium)
+        Text("Перетащи аппарат пальцем на нужную позицию. Занятые места недоступны.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        PanelLayout(devices, onMove)
+        if (message.isNotBlank()) {
+            Text(message, color = if (message.contains("занято") ||
+                message.contains("Не хватает") || message.contains("нет свободного"))
+                MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.bodySmall)
+        }
+        Button(onClick = onAdd, modifier = Modifier.fillMaxWidth()) {
             Text("+ Добавить аппарат")
         }
-        Text("Оборудование", style = MaterialTheme.typography.titleMedium)
-        devices.forEachIndexed { index, item ->
+        Text("ОБОРУДОВАНИЕ", style = MaterialTheme.typography.titleMedium)
+        devices.sortedWith(compareBy<Device> { it.row }.thenBy { it.start }).forEach { d ->
             Card(Modifier.fillMaxWidth()) {
-                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(item.name, fontWeight = FontWeight.SemiBold)
-                        Text("${item.type} · ${item.current} А · ${item.modules} мод.",
-                            style = MaterialTheme.typography.bodySmall)
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(d.name, fontWeight = FontWeight.SemiBold)
+                            Text("${d.type} · ${d.current} А · ${d.poles.ifBlank { "?" }}P · ${d.modules} мод.",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        Text("Q${d.id}", color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold)
                     }
-                    TextButton(onClick = { devices.removeAt(index) }) { Text("Удалить") }
+                    Text("${d.manufacturer.ifBlank { "Производитель не указан" }} · ряд ${d.row + 1}, модуль ${d.start + 1}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { onEdit(d) }) { Text("Изменить") }
+                        TextButton(onClick = { onDelete(d) }) {
+                            Text("Удалить", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
                 }
             }
         }
-        Text("Внимание: расчёты нагрузок, подбор защит и проверка норм пока не реализованы. Это черновой конструктор, не готовая рабочая схема.",
+        Text("Проверяется только расположение и пересечение аппаратов. Электрические расчёты и соответствие нормам не проверяются.",
             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        Text("Состав и положение щита автоматически сохраняются на этом телефоне.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    if (add) AlertDialog(
-        onDismissRequest = { add = false },
-        title = { Text("Новый аппарат") },
-        text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(name, { name = it }, label = { Text("Название") }, singleLine = true)
-            OutlinedTextField(type, { type = it }, label = { Text("Тип") }, singleLine = true)
-            OutlinedTextField(amps, { amps = it }, label = { Text("Номинал, А") }, singleLine = true)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Модулей: $modules", Modifier.weight(1f))
-                TextButton(onClick = { modules = (modules - 1).coerceAtLeast(1) }) { Text("−") }
-                TextButton(onClick = { modules = (modules + 1).coerceAtMost(4) }) { Text("+") }
+}
+
+@Composable
+private fun StatCard(label: String, value: String, modifier: Modifier) {
+    Card(modifier) {
+        Column(Modifier.padding(10.dp)) {
+            Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text(label, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+@Composable
+private fun PanelLayout(
+    devices: List<Device>,
+    onMove: (Long, Int, Int) -> Boolean
+) {
+    val rowHeight = 62.dp
+    val rowGap = 9.dp
+    BoxWithConstraints(Modifier.fillMaxWidth().height(ROWS * rowHeight + rowGap)) {
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val moduleWidth = maxWidth / MODULES_PER_ROW
+        val modulePx = with(density) { moduleWidth.toPx() }
+        val rowPitchPx = with(density) { (rowHeight + rowGap).toPx() }
+        Column(verticalArrangement = Arrangement.spacedBy(rowGap)) {
+            repeat(ROWS) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+                    repeat(MODULES_PER_ROW) { slot ->
+                        Box(
+                            Modifier.weight(1f).height(rowHeight)
+                                .background(Color(0xFF25313B), RoundedCornerShape(4.dp))
+                                .border(1.dp, Color(0xFF3B4B59), RoundedCornerShape(4.dp)),
+                            contentAlignment = Alignment.TopStart
+                        ) {
+                            Text((slot + 1).toString(), Modifier.padding(3.dp),
+                                color = Color(0xFF718493), fontSize = 8.sp)
+                        }
+                    }
+                }
             }
-        } },
-        confirmButton = { TextButton(onClick = {
-            devices.add(Device(name.ifBlank { "Аппарат" }, type.ifBlank { "Устройство" }, amps, modules))
-            name = "Новый аппарат"; type = "Автомат"; amps = "16"; modules = 1; add = false
-        }) { Text("Добавить") } },
-        dismissButton = { TextButton(onClick = { add = false }) { Text("Отмена") } }
+        }
+        devices.forEach { d ->
+            var dragX by remember(d.id) { mutableFloatStateOf(0f) }
+            var dragY by remember(d.id) { mutableFloatStateOf(0f) }
+            Box(
+                Modifier.offset {
+                    IntOffset(
+                        (d.start * modulePx + dragX).roundToInt(),
+                        (d.row * rowPitchPx + dragY).roundToInt()
+                    )
+                }
+                    .width(moduleWidth * d.modules)
+                    .height(rowHeight)
+                    .padding(horizontal = 1.dp)
+                    .background(Color(0xFF276487), RoundedCornerShape(5.dp))
+                    .border(1.dp, Color(0xFF70C7FF), RoundedCornerShape(5.dp))
+                    .pointerInput(d.id, d.row, d.start, d.modules) {
+                        detectDragGestures(
+                            onDragStart = { dragX = 0f; dragY = 0f },
+                            onDragEnd = {
+                                val start = ((d.start * modulePx + dragX) / modulePx)
+                                    .roundToInt().coerceIn(0, MODULES_PER_ROW - d.modules)
+                                val row = ((d.row * rowPitchPx + dragY) / rowPitchPx)
+                                    .roundToInt().coerceIn(0, ROWS - 1)
+                                onMove(d.id, row, start)
+                                dragX = 0f; dragY = 0f
+                            },
+                            onDragCancel = { dragX = 0f; dragY = 0f },
+                            onDrag = { change, amount ->
+                                dragX += amount.x
+                                dragY += amount.y
+                                change.consume()
+                            }
+                        )
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Text("Q${d.id}", color = Color.White, fontWeight = FontWeight.Bold,
+                    fontSize = if (d.modules == 1) 9.sp else 12.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeviceDialog(
+    device: Device?,
+    onDismiss: () -> Unit,
+    onSave: (Device) -> Unit
+) {
+    var name by remember(device?.id) { mutableStateOf(device?.name ?: "Новый аппарат") }
+    var type by remember(device?.id) { mutableStateOf(device?.type ?: "Автомат") }
+    var manufacturer by remember(device?.id) { mutableStateOf(device?.manufacturer ?: "Systeme Electric") }
+    var current by remember(device?.id) { mutableStateOf(device?.current ?: "16") }
+    var width by remember(device?.id) { mutableStateOf((device?.modules ?: 1).toString()) }
+    var poles by remember(device?.id) { mutableStateOf(device?.poles ?: "1") }
+    var curve by remember(device?.id) { mutableStateOf(device?.curve ?: "C") }
+    var breaking by remember(device?.id) { mutableStateOf(device?.breaking ?: "6") }
+    var diffType by remember(device?.id) { mutableStateOf(device?.diffType ?: "A") }
+    var residual by remember(device?.id) { mutableStateOf(device?.residual ?: "30") }
+    var line by remember(device?.id) { mutableStateOf(device?.line ?: "") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (device == null) "Добавить аппарат" else "Изменить аппарат") },
+        text = {
+            Column(Modifier.heightIn(max = 510.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                OutlinedTextField(name, { name = it }, label = { Text("Название") }, singleLine = true)
+                OutlinedTextField(type, { type = it }, label = { Text("Тип аппарата") }, singleLine = true)
+                OutlinedTextField(manufacturer, { manufacturer = it }, label = { Text("Производитель") }, singleLine = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(current, { current = it }, Modifier.weight(1f),
+                        label = { Text("Ток, А") }, singleLine = true)
+                    OutlinedTextField(width, { width = it.filter(Char::isDigit).take(2) },
+                        Modifier.weight(1f), label = { Text("Модули DIN") }, singleLine = true)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(poles, { poles = it }, Modifier.weight(1f),
+                        label = { Text("Полюсов") }, singleLine = true)
+                    OutlinedTextField(curve, { curve = it }, Modifier.weight(1f),
+                        label = { Text("Характеристика") }, singleLine = true)
+                }
+                OutlinedTextField(breaking, { breaking = it }, label = { Text("Отключающая способность, кА") }, singleLine = true)
+                OutlinedTextField(diffType, { diffType = it }, label = { Text("Тип дифзащиты AC/A/F/B") }, singleLine = true)
+                OutlinedTextField(residual, { residual = it }, label = { Text("IΔn, мА") }, singleLine = true)
+                OutlinedTextField(line, { line = it }, label = { Text("Линия / нагрузка") }, singleLine = true)
+                Text("Параметры вводятся вручную. Проверка правильности выбора аппарата ещё не реализована.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val modules = width.toIntOrNull()?.coerceIn(1, MODULES_PER_ROW) ?: 1
+                onSave(Device(
+                    id = device?.id ?: 0L,
+                    name = name.ifBlank { "Аппарат" },
+                    type = type.ifBlank { "Устройство" },
+                    manufacturer = manufacturer,
+                    current = current,
+                    modules = modules,
+                    poles = poles,
+                    curve = curve,
+                    breaking = breaking,
+                    diffType = diffType,
+                    residual = residual,
+                    line = line,
+                    row = device?.row ?: 0,
+                    start = device?.start ?: 0
+                ))
+            }) { Text("Сохранить") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
     )
 }
 
 @Composable
-private fun Stat(title: String, value: String, modifier: Modifier) {
-    Card(modifier) { Column(Modifier.padding(10.dp)) {
-        Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text(title, style = MaterialTheme.typography.labelSmall)
-    } }
-}
-
-@Composable
-private fun PanelPicture(devices: List<Device>) {
-    val filled = devices.sumOf { it.modules }
-    Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        repeat(2) { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                repeat(12) { col ->
-                    val idx = row * 12 + col
-                    Box(Modifier.weight(1f).height(42.dp).background(
-                        if (idx < filled) Color(0xFF315D76) else Color(0xFF27313B),
-                        RoundedCornerShape(4.dp)), contentAlignment = Alignment.Center) {
-                        Text(if (idx < filled) "■" else "·", color = Color.White)
-                    }
-                }
-            }
-        }
-        Text("Слоты DIN показаны условно; точное позиционирование аппаратов будет добавлено позже.",
-            style = MaterialTheme.typography.bodySmall)
-    } }
-}
-
-@Composable
-private fun PlanPage(modifier: Modifier, points: SnapshotStateList<SymbolPoint>) {
+private fun PlanPage(modifier: Modifier, points: SnapshotStateList<PlanSymbol>) {
     var selected by remember { mutableStateOf("Розетка") }
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -176,7 +491,7 @@ private fun PlanPage(modifier: Modifier, points: SnapshotStateList<SymbolPoint>)
         Canvas(Modifier.fillMaxWidth().height(340.dp).background(Color(0xFF202832),
             RoundedCornerShape(8.dp)).pointerInput(selected) {
             detectTapGestures { p ->
-                points.add(SymbolPoint((p.x / size.width).coerceIn(0.06f, 0.94f),
+                points.add(PlanSymbol((p.x / size.width).coerceIn(0.06f, 0.94f),
                     (p.y / size.height).coerceIn(0.06f, 0.94f), selected))
             }
         }) {
@@ -194,13 +509,13 @@ private fun PlanPage(modifier: Modifier, points: SnapshotStateList<SymbolPoint>)
             }
         }
         Text("Элементов на плане: ${points.size}")
-        points.forEachIndexed { i, p ->
+        points.forEachIndexed { index, p ->
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${i + 1}. ${p.type}", Modifier.weight(1f))
-                TextButton(onClick = { points.removeAt(i) }) { Text("Удалить") }
+                Text("${index + 1}. ${p.type}", Modifier.weight(1f))
+                TextButton(onClick = { points.removeAt(index) }) { Text("Удалить") }
             }
         }
-        Text("Стены, двери, окна, точные размеры и кабельные трассы ещё не добавлены.",
+        Text("Стены, двери, окна, точные размеры и кабельные трассы пока не добавлены.",
             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
     }
 }
@@ -211,17 +526,22 @@ private fun SchemePage(modifier: Modifier, devices: List<Device>) {
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("ВЕДОМОСТЬ АППАРАТОВ", color = MaterialTheme.colorScheme.primary,
             style = MaterialTheme.typography.labelLarge)
-        devices.forEachIndexed { i, d ->
-            Card(Modifier.fillMaxWidth()) { Row(Modifier.padding(12.dp)) {
-                Text("Q${i + 1}", Modifier.width(42.dp), color = MaterialTheme.colorScheme.primary)
-                Column {
-                    Text(d.name, fontWeight = FontWeight.SemiBold)
-                    Text("${d.type} · ${d.current} А · ${d.modules} мод.",
-                        style = MaterialTheme.typography.bodySmall)
+        devices.sortedWith(compareBy<Device> { it.row }.thenBy { it.start }).forEachIndexed { i, d ->
+            Card(Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Q${i + 1}", Modifier.width(42.dp),
+                        color = MaterialTheme.colorScheme.primary)
+                    Column {
+                        Text(d.name, fontWeight = FontWeight.SemiBold)
+                        Text("${d.type} · ${d.current} А · ${d.modules} мод. · ряд ${d.row + 1}",
+                            style = MaterialTheme.typography.bodySmall)
+                        Text("${d.manufacturer} · ${d.line}",
+                            style = MaterialTheme.typography.labelSmall)
+                    }
                 }
-            } }
+            }
         }
-        Text("Это ведомость, не проверенная однолинейная схема. Соединения и электрические проверки не подключены.",
+        Text("Это ведомость оборудования, а не проверенная однолинейная схема. Соединения и электрические проверки не подключены.",
             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
     }
 }
@@ -232,11 +552,13 @@ private fun AiPage(modifier: Modifier) {
         Text("AI-ПОМОЩНИК", color = MaterialTheme.colorScheme.primary,
             style = MaterialTheme.typography.labelLarge)
         Text("Помощь по проекту", style = MaterialTheme.typography.headlineSmall)
-        Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
-            Text("Здесь будет чат с анализом состава щита, линий и плана квартиры.")
-            Spacer(Modifier.height(8.dp))
-            Text("AI API пока не подключён. Ключ доступа должен храниться на сервере, не внутри APK.",
-                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-        } }
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp)) {
+                Text("Здесь будет чат с анализом состава щита, линий и плана квартиры.")
+                Spacer(Modifier.height(8.dp))
+                Text("AI API пока не подключён. Ключ доступа должен храниться на сервере, не внутри APK.",
+                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+        }
     }
 }
