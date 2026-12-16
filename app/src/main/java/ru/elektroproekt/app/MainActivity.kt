@@ -1,6 +1,7 @@
 package ru.elektroproekt.app
 
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -928,7 +929,10 @@ private fun ElectroApp() {
                     onExportCableJournal = { cableCsvLauncher.launch("ElektroProekt-cables.csv") },
                     nextCableId = { nextPlanElementId++ }
                 )
-                Page.AI -> AiPage(Modifier.padding(padding))
+                Page.AI -> AiPage(
+                    Modifier.padding(padding), context, devices.toList(),
+                    apartmentPlan, busConfiguration, panelConnections
+                )
             }
         }
     }
@@ -4090,19 +4094,165 @@ private fun SchemePage(
     }
 }
 
-@Composable
-private fun AiPage(modifier: Modifier) {
-    Column(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("AI-ПОМОЩНИК", color = MaterialTheme.colorScheme.primary,
-            style = MaterialTheme.typography.labelLarge)
-        Text("Помощь по проекту", style = MaterialTheme.typography.headlineSmall)
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp)) {
-                Text("Здесь будет чат с анализом состава щита, линий и плана квартиры.")
-                Spacer(Modifier.height(8.dp))
-                Text("AI API пока не подключён. Ключ доступа должен храниться на сервере, не внутри APK.",
-                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+private fun buildChatGptProjectContext(
+    devices: List<Device>,
+    apartmentPlan: ApartmentPlan,
+    busConfiguration: BusConfiguration,
+    panelConnections: List<PanelConnection>
+): String = buildString {
+    appendLine("Ты — технический помощник по проектированию бытовых электроустановок.")
+    appendLine("Проанализируй переданные данные проекта. Не придумывай отсутствующие параметры.")
+    appendLine("Отделяй подтверждённые данные от предположений. При нехватке данных задай уточняющие вопросы.")
+    appendLine("Не считай эту модель проекта подтверждённой монтажной схемой и не утверждай соответствие ПУЭ/ГОСТ без расчётов и исходных данных.")
+    appendLine()
+    appendLine("# Данные проекта «ЭлектроПроект»")
+    appendLine()
+    appendLine("## Электрощит")
+    if (devices.isEmpty()) {
+        appendLine("Аппараты пока не добавлены.")
+    } else {
+        devices.take(100).forEachIndexed { index, device ->
+            appendLine(
+                "${index + 1}. ${device.name}; тип=${device.type}; производитель=${device.manufacturer}; " +
+                    "модель=${device.model}; ток=${device.current}; ширина=${device.modules} мод.; " +
+                    "полюса=${device.poles}; характеристика=${device.curve}; отключающая способность=${device.breaking}; " +
+                    "тип дифзащиты=${device.diffType}; уставка=${device.residual}; линия=${device.line}; " +
+                    "ряд=${device.row + 1}; позиция=${device.start + 1}; " +
+                    "верхние клеммы=${device.terminalLabelsTop.joinToString(", ").ifBlank { "не заданы" }}; " +
+                    "нижние клеммы=${device.terminalLabelsBottom.joinToString(", ").ifBlank { "не заданы" }}"
+            )
+        }
+    }
+    appendLine("Шины: N=${if (busConfiguration.showN) "включена" else "не показана"}, " +
+        "PE=${if (busConfiguration.showPe) "включена" else "не показана"}, " +
+        "PEN=${if (busConfiguration.showPen) "включена" else "не показана"}.")
+    appendLine()
+    appendLine("## Соединения внутри щита")
+    if (panelConnections.isEmpty()) {
+        appendLine("Ручные соединения пока не заданы.")
+    } else {
+        val byId = devices.associateBy { it.id }
+        panelConnections.take(300).forEachIndexed { index, connection ->
+            val from = byId[connection.fromDeviceId]?.name ?: "аппарат ID ${connection.fromDeviceId}"
+            val to = if (connection.toKind == "Шина") {
+                "шина ${connection.busbar}"
+            } else {
+                byId[connection.toDeviceId]?.name ?: "аппарат ID ${connection.toDeviceId}"
+            }
+            appendLine(
+                "${index + 1}. ${from}, сторона ${connection.fromSide}, клемма ${connection.fromTerminal} -> " +
+                    "${to}${if (connection.toKind == "Шина") "" else ", сторона ${connection.toSide}, клемма ${connection.toTerminal}"}; " +
+                    "проводник=${connection.conductor}; сечение=${connection.crossSection}; маркировка=${connection.label}"
+            )
+        }
+    }
+    appendLine()
+    appendLine("## План квартиры")
+    if (apartmentPlan.rooms.isEmpty()) {
+        appendLine("Комнаты не заданы.")
+    } else {
+        apartmentPlan.rooms.take(50).forEach { room ->
+            appendLine("### ${room.name}: ${room.width} × ${room.height} м; координаты комнаты X=${room.positionX}, Y=${room.positionY}.")
+            if (room.elements.isEmpty()) appendLine("Электроточки и проёмы не заданы.")
+            room.elements.take(200).forEach { element ->
+                appendLine(
+                    "- Элемент ID ${element.id}: тип=${element.type}; x=${element.x}; y=${element.y}; " +
+                        "стена=${element.wall.ifBlank { "не указана" }}; " +
+                        "размер проёма=${element.openingWidthM} × ${element.openingHeightM} м; " +
+                        "высота проёма=${element.openingHeightM} м; подоконник=${element.sillHeightM} м."
+                )
+            }
+            if (room.cables.isEmpty()) appendLine("Кабельные линии в комнате не заданы.")
+            room.cables.take(300).forEach { cable ->
+                appendLine(
+                    "- Линия «${cable.groupName}»: от элемента ${cable.fromElementId} к ${cable.toElementId}; " +
+                        "кабель=${cable.cableType}; сечение=${cable.crossSection}; аппарат ID=${cable.deviceId ?: "не назначен"}; " +
+                        "промежуточных точек маршрута=${cable.routePoints.size}."
+                )
             }
         }
+    }
+    appendLine()
+    appendLine("## Межкомнатные линии")
+    if (apartmentPlan.interRoomCables.isEmpty()) {
+        appendLine("Межкомнатные соединения не заданы.")
+    } else {
+        val roomNames = apartmentPlan.rooms.associateBy { it.id }
+        apartmentPlan.interRoomCables.take(300).forEach { cable ->
+            appendLine(
+                "- «${cable.groupName}»: ${roomNames[cable.fromRoomId]?.name ?: cable.fromRoomId} / точка ${cable.fromElementId} -> " +
+                    "${roomNames[cable.toRoomId]?.name ?: cable.toRoomId} / точка ${cable.toElementId}; " +
+                    "маршрут=${cable.routeKind}; длина=${cable.estimatedLength} м; кабель=${cable.cableType}; " +
+                    "сечение=${cable.crossSection}; аппарат ID=${cable.deviceId ?: "не назначен"}."
+            )
+        }
+    }
+    appendLine()
+    appendLine("Важно: это сохранённые пользователем параметры и логические связи приложения. Они сами по себе не подтверждают правильность выбора аппаратов, сечений, клемм, защит и соответствие нормам.")
+}
+
+@Composable
+private fun AiPage(
+    modifier: Modifier,
+    context: Context,
+    devices: List<Device>,
+    apartmentPlan: ApartmentPlan,
+    busConfiguration: BusConfiguration,
+    panelConnections: List<PanelConnection>
+) {
+    var question by remember { mutableStateOf("") }
+    val projectContext = remember(devices, apartmentPlan, busConfiguration, panelConnections) {
+        buildChatGptProjectContext(devices, apartmentPlan, busConfiguration, panelConnections)
+    }
+    Column(
+        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("AI-ПОМОЩНИК", color = MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.labelLarge)
+        Text("ChatGPT для твоего проекта", style = MaterialTheme.typography.headlineSmall)
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Передай ChatGPT актуальные данные из приложения: состав щита, характеристики аппаратов, ручные соединения, комнаты, электроточки и кабельные линии.")
+                Text(
+                    "Нажатие откроет системное меню отправки Android. Выбери ChatGPT. Вход в свой аккаунт Google/Gmail выполняй уже в официальном приложении ChatGPT или на chatgpt.com.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+        OutlinedTextField(
+            value = question,
+            onValueChange = { question = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Что спросить у ChatGPT") },
+            placeholder = { Text("Например: проверь структуру щита и найди недостающие данные") },
+            minLines = 3,
+            maxLines = 6
+        )
+        Button(
+            onClick = {
+                val userPrompt = question.trim().ifBlank {
+                    "Проанализируй мой проект. Сначала кратко опиши, что в нём задано, затем перечисли противоречия, риски, недостающие исходные данные и вопросы, которые нужно проверить до монтажа. Не делай неподтверждённых выводов."
+                }
+                val sharedText = "$projectContext\n\n## Мой вопрос\n$userPrompt"
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, sharedText)
+                }
+                context.startActivity(Intent.createChooser(sendIntent, "Передать проект в ChatGPT"))
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Передать проект в ChatGPT")
+        }
+        Text(
+            "Важно: это передача контекста в отдельное приложение, а не встроенный чат. Ответ ChatGPT появится в ChatGPT, не внутри «ЭлектроПроект». Для автоматического чата по подписке нужен одобренный OpenAI доступ Sign in with ChatGPT; обычный API оплачивается отдельно.",
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall
+        )
+        Text(
+            "В контекст включаются сохранённые данные проекта. Не отправляй сведения, которые не хочешь передавать внешнему сервису.",
+            style = MaterialTheme.typography.bodySmall
+        )
     }
 }
