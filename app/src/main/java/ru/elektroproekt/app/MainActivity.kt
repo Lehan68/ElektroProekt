@@ -2179,23 +2179,24 @@ private fun Panel3DPreview(devices: List<Device>) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Canvas(Modifier.fillMaxWidth().height(244.dp)
                 .background(Color(0xFF111C27), RoundedCornerShape(10.dp))) {
-                val panelWidth = minOf(size.width - 30f, 430f)
-                val panelHeight = 218f
+                val unit = (size.height / 244f).coerceIn(1f, 2.4f)
+                val panelWidth = minOf(size.width - 30f, 430f * unit)
+                val panelHeight = 218f * unit
                 val left = (size.width - panelWidth) / 2f
-                val top = 14f
+                val top = (size.height - panelHeight) / 2f + 4f * unit
                 val right = left + panelWidth
                 val bottom = top + panelHeight
                 val topFace = Path().apply {
                     moveTo(left, top)
-                    lineTo(left + 12f, top - 8f)
-                    lineTo(right + 12f, top - 8f)
+                    lineTo(left + 12f * unit, top - 8f * unit)
+                    lineTo(right + 12f * unit, top - 8f * unit)
                     lineTo(right, top)
                     close()
                 }
                 val sideFace = Path().apply {
                     moveTo(right, top)
-                    lineTo(right + 12f, top - 8f)
-                    lineTo(right + 12f, bottom - 8f)
+                    lineTo(right + 12f * unit, top - 8f * unit)
+                    lineTo(right + 12f * unit, bottom - 8f * unit)
                     lineTo(right, bottom)
                     close()
                 }
@@ -2203,88 +2204,88 @@ private fun Panel3DPreview(devices: List<Device>) {
                 drawPath(sideFace, Color(0xFF263642))
                 drawRoundRect(Color(0xFF0A1118), topLeft = Offset(left, top),
                     size = Size(panelWidth, panelHeight),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(7f))
-                drawRoundRect(Color(0xFF344A5A), topLeft = Offset(left + 7f, top + 8f),
-                    size = Size(panelWidth - 14f, panelHeight - 16f),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f))
-                drawRoundRect(Color(0xFF17232D), topLeft = Offset(left + 16f, top + 30f),
-                    size = Size(panelWidth - 32f, 164f),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f))
-                val innerLeft = left + 24f
-                val innerWidth = panelWidth - 48f
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(7f * unit))
+                drawRoundRect(Color(0xFF344A5A), topLeft = Offset(left + 7f * unit, top + 8f * unit),
+                    size = Size(panelWidth - 14f * unit, panelHeight - 16f * unit),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f * unit))
+                drawRoundRect(Color(0xFF17232D), topLeft = Offset(left + 16f * unit, top + 30f * unit),
+                    size = Size(panelWidth - 32f * unit, 164f * unit),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f * unit))
+                val innerLeft = left + 24f * unit
+                val innerWidth = panelWidth - 48f * unit
                 val moduleWidth = innerWidth / MODULES_PER_ROW
-                val rowYs = listOf(top + 50f, top + 126f)
+                val rowYs = listOf(top + 50f * unit, top + 126f * unit)
                 rowYs.forEachIndexed { rowIndex, y ->
-                    drawRoundRect(Color(0xFF8999A5), topLeft = Offset(innerLeft - 3f, y + 49f),
-                        size = Size(innerWidth + 6f, 5f),
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f))
-                    drawRoundRect(Color(0xFF536574), topLeft = Offset(innerLeft - 3f, y + 47f),
-                        size = Size(innerWidth + 6f, 2f),
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(1f))
+                    drawRoundRect(Color(0xFF8999A5), topLeft = Offset(innerLeft - 3f * unit, y + 49f * unit),
+                        size = Size(innerWidth + 6f * unit, 5f * unit),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f * unit))
+                    drawRoundRect(Color(0xFF536574), topLeft = Offset(innerLeft - 3f * unit, y + 47f * unit),
+                        size = Size(innerWidth + 6f * unit, 2f * unit),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(unit))
                     repeat(MODULES_PER_ROW) { slot ->
                         val x = innerLeft + slot * moduleWidth
                         drawRect(Color(0xFF293B48), topLeft = Offset(x, y),
-                            size = Size(moduleWidth - 1f, 43f))
+                            size = Size(moduleWidth - unit, 43f * unit))
                         drawRect(Color(0xFF425765), topLeft = Offset(x, y),
-                            size = Size(moduleWidth - 1f, 43f),
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 0.6f))
+                            size = Size(moduleWidth - unit, 43f * unit),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 0.6f * unit))
                     }
-                    val devicesInRow = devices.filter { it.row == rowIndex }.sortedBy { it.start }
-                    devicesInRow.forEach { device ->
+                    devices.filter { it.row == rowIndex }.sortedBy { it.start }.forEach { device ->
                         val x = innerLeft + device.start * moduleWidth
-                        val width = moduleWidth * device.modules - 1.5f
+                        val width = moduleWidth * device.modules - 1.5f * unit
                         val bodyColor = when {
                             device.type.contains("УЗО", true) -> Color(0xFF347F72)
                             device.type.contains("диф", true) -> Color(0xFF8A6536)
                             else -> Color(0xFF3B718F)
                         }
                         val blockSide = Path().apply {
-                            moveTo(x + 2f, y + 4f)
-                            lineTo(x + 7f, y)
-                            lineTo(x + width + 5f, y)
-                            lineTo(x + width, y + 4f)
+                            moveTo(x + 2f * unit, y + 4f * unit)
+                            lineTo(x + 7f * unit, y)
+                            lineTo(x + width + 5f * unit, y)
+                            lineTo(x + width, y + 4f * unit)
                             close()
                         }
                         drawPath(blockSide, Color(0xFF9AAAB5))
-                        drawRoundRect(Color(0xFF0B151D), topLeft = Offset(x + 1f, y + 4f),
-                            size = Size(width, 39f),
-                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f))
-                        drawRoundRect(bodyColor, topLeft = Offset(x + 2.5f, y + 5f),
-                            size = Size((width - 3f).coerceAtLeast(4f), 36f),
-                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f))
-                        val toggleWidth = minOf(11f, (width - 8f).coerceAtLeast(4f))
+                        drawRoundRect(Color(0xFF0B151D), topLeft = Offset(x + unit, y + 4f * unit),
+                            size = Size(width, 39f * unit),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f * unit))
+                        drawRoundRect(bodyColor, topLeft = Offset(x + 2.5f * unit, y + 5f * unit),
+                            size = Size((width - 3f * unit).coerceAtLeast(4f * unit), 36f * unit),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f * unit))
+                        val toggleWidth = minOf(11f * unit, (width - 8f * unit).coerceAtLeast(4f * unit))
                         drawRoundRect(Color(0xFFE1E7E9),
-                            topLeft = Offset(x + width / 2f - toggleWidth / 2f, y + 16f),
-                            size = Size(toggleWidth, 14f),
-                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f))
-                        drawCircle(Color(0xFF65D58B), 2f, Offset(x + width - 6f, y + 10f))
+                            topLeft = Offset(x + width / 2f - toggleWidth / 2f, y + 16f * unit),
+                            size = Size(toggleWidth, 14f * unit),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f * unit))
+                        drawCircle(Color(0xFF65D58B), 2f * unit, Offset(x + width - 6f * unit, y + 10f * unit))
                         val textPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                             color = android.graphics.Color.WHITE
-                            textSize = 7f
+                            textSize = 7f * unit
                             textAlign = android.graphics.Paint.Align.CENTER
                             typeface = android.graphics.Typeface.DEFAULT_BOLD
                         }
                         drawContext.canvas.nativeCanvas.drawText("Q" + device.id,
-                            x + width / 2f, y + 13f, textPaint)
-                        if (device.modules >= 2 && width > 35f) {
-                            textPaint.textSize = 6.5f
+                            x + width / 2f, y + 13f * unit, textPaint)
+                        if (device.modules >= 2 && width > 35f * unit) {
+                            textPaint.textSize = 6.5f * unit
                             drawContext.canvas.nativeCanvas.drawText(device.current + "A",
-                                x + width / 2f, y + 35f, textPaint)
+                                x + width / 2f, y + 35f * unit, textPaint)
                         }
                     }
                 }
                 val headerPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                     color = android.graphics.Color.rgb(215, 229, 237)
-                    textSize = 10f
+                    textSize = 10f * unit
                     typeface = android.graphics.Typeface.DEFAULT_BOLD
                 }
-                drawContext.canvas.nativeCanvas.drawText("ЭЛЕКТРОЩИТ · 24 DIN", left + 18f, top + 23f, headerPaint)
+                drawContext.canvas.nativeCanvas.drawText("ЭЛЕКТРОЩИТ · 24 DIN",
+                    left + 18f * unit, top + 23f * unit, headerPaint)
                 val footPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                     color = android.graphics.Color.rgb(156, 178, 191)
-                    textSize = 8f
+                    textSize = 8f * unit
                 }
-                drawContext.canvas.nativeCanvas.drawText("РЯД 1", left + 9f, top + 83f, footPaint)
-                drawContext.canvas.nativeCanvas.drawText("РЯД 2", left + 9f, top + 159f, footPaint)
+                drawContext.canvas.nativeCanvas.drawText("РЯД 1", left + 9f * unit, top + 83f * unit, footPaint)
+                drawContext.canvas.nativeCanvas.drawText("РЯД 2", left + 9f * unit, top + 159f * unit, footPaint)
             }
             Text("Объёмный эскиз корпуса и лицевых панелей. Реальные клеммы, внутренние перемычки, шины и точные размеры конкретных моделей пока не смоделированы.",
                 color = MaterialTheme.colorScheme.error,
