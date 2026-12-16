@@ -710,6 +710,7 @@ private fun BoardPage(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         PanelLayout(devices, onMove)
+        Panel3DPreview(devices.toList())
         if (message.isNotBlank()) {
             Text(message, color = if (message.contains("занято") ||
                 message.contains("Не хватает") || message.contains("нет свободного"))
@@ -1808,37 +1809,57 @@ private fun CableChoice(
 @Composable
 private fun Apartment3DView(apartment: ApartmentPlan) {
     var cameraAngle by remember { mutableFloatStateOf(35f) }
+    var cameraPitch by remember { mutableFloatStateOf(38f) }
     var wallHeight by remember { mutableFloatStateOf(2.7f) }
+    var zoom by remember { mutableFloatStateOf(1f) }
     var showWalls by remember { mutableStateOf(true) }
+    var showRoutes by remember { mutableStateOf(true) }
     val rooms = apartment.rooms
 
     Card(Modifier.fillMaxWidth()) {
-        Column(
-            Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text("3D-МОДЕЛЬ КВАРТИРЫ",
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("3D-МОДЕЛЬ ЭЛЕКТРОМОНТАЖА",
                 color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.labelLarge)
-            Text("Изометрический вид по размерам комнат и их координатам X/Y.",
+            Text("Объём квартиры, проёмы, настенные электроустройства и трассы на высоте. Перетаскивай модель пальцем для поворота.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Canvas(Modifier.fillMaxWidth().height(330.dp)) {
+            Canvas(
+                Modifier.fillMaxWidth().height(370.dp)
+                    .background(Color(0xFF111C27), RoundedCornerShape(10.dp))
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            cameraAngle = (cameraAngle + dragAmount.x * 0.48f + 360f) % 360f
+                            cameraPitch = (cameraPitch - dragAmount.y * 0.18f).coerceIn(22f, 62f)
+                        }
+                    }
+            ) {
                 if (rooms.isNotEmpty()) {
-                    val angle = cameraAngle * (Math.PI.toFloat() / 180f)
-                    val cosA = kotlin.math.cos(angle)
-                    val sinA = kotlin.math.sin(angle)
-                    val centerWorldX = rooms.minOf { it.positionX } +
-                        (rooms.maxOf { it.positionX + it.width } - rooms.minOf { it.positionX }) / 2f
-                    val centerWorldY = rooms.minOf { it.positionY } +
-                        (rooms.maxOf { it.positionY + it.height } - rooms.minOf { it.positionY }) / 2f
+                    val minWorldX = rooms.minOf { it.positionX }
+                    val maxWorldX = rooms.maxOf { it.positionX + it.width }
+                    val minWorldY = rooms.minOf { it.positionY }
+                    val maxWorldY = rooms.maxOf { it.positionY + it.height }
+                    val centerWorldX = (minWorldX + maxWorldX) / 2f
+                    val centerWorldY = (minWorldY + maxWorldY) / 2f
+                    val worldSpan = maxOf(maxWorldX - minWorldX, maxWorldY - minWorldY, 1f)
+                    val cameraDistance = worldSpan * 3.2f + 4f
+                    val yaw = cameraAngle * (Math.PI.toFloat() / 180f)
+                    val pitch = cameraPitch * (Math.PI.toFloat() / 180f)
+                    val cosYaw = kotlin.math.cos(yaw)
+                    val sinYaw = kotlin.math.sin(yaw)
+                    val cosPitch = kotlin.math.cos(pitch)
+                    val sinPitch = kotlin.math.sin(pitch)
 
                     fun rawPoint(x: Float, y: Float, z: Float): Offset {
                         val dx = x - centerWorldX
                         val dy = y - centerWorldY
-                        val rx = dx * cosA - dy * sinA
-                        val ry = dx * sinA + dy * cosA
-                        return Offset((rx - ry) * 0.866f, (rx + ry) * 0.5f - z * 0.95f)
+                        val horizontal = dx * cosYaw - dy * sinYaw
+                        val depth = dx * sinYaw + dy * cosYaw
+                        val perspective = cameraDistance /
+                            (cameraDistance + depth * 0.18f - z * 0.10f).coerceAtLeast(cameraDistance * 0.55f)
+                        val vertical = depth * sinPitch - z * cosPitch
+                        return Offset(horizontal * perspective, vertical * perspective)
                     }
 
                     val bounds = buildList {
@@ -1847,26 +1868,24 @@ private fun Apartment3DView(apartment: ApartmentPlan) {
                             val y0 = room.positionY
                             val x1 = x0 + room.width
                             val y1 = y0 + room.height
-                            listOf(
-                                Offset(x0, y0), Offset(x1, y0),
-                                Offset(x1, y1), Offset(x0, y1)
-                            ).forEach { corner ->
-                                add(rawPoint(corner.x, corner.y, 0f))
-                                add(rawPoint(corner.x, corner.y, wallHeight))
-                            }
+                            listOf(Offset(x0, y0), Offset(x1, y0), Offset(x1, y1), Offset(x0, y1))
+                                .forEach { corner ->
+                                    add(rawPoint(corner.x, corner.y, 0f))
+                                    add(rawPoint(corner.x, corner.y, wallHeight))
+                                }
                         }
                     }
                     val minX = bounds.minOf { it.x }
                     val maxX = bounds.maxOf { it.x }
                     val minY = bounds.minOf { it.y }
                     val maxY = bounds.maxOf { it.y }
-                    val spanX = (maxX - minX).coerceAtLeast(1f)
-                    val spanY = (maxY - minY).coerceAtLeast(1f)
-                    val margin = 26f
+                    val spanX = (maxX - minX).coerceAtLeast(0.1f)
+                    val spanY = (maxY - minY).coerceAtLeast(0.1f)
+                    val margin = 28f
                     val scale = minOf(
                         (size.width - margin * 2f).coerceAtLeast(1f) / spanX,
                         (size.height - margin * 2f).coerceAtLeast(1f) / spanY
-                    )
+                    ) * zoom
                     val shiftX = (size.width - spanX * scale) / 2f - minX * scale
                     val shiftY = (size.height - spanY * scale) / 2f - minY * scale
 
@@ -1875,184 +1894,401 @@ private fun Apartment3DView(apartment: ApartmentPlan) {
                         return Offset(p.x * scale + shiftX, p.y * scale + shiftY)
                     }
 
-                    rooms.forEach { room ->
+                    fun wallPoint(room: RoomPlan, side: String, t: Float, z: Float): Triple<Float, Float, Float> {
                         val x0 = room.positionX
                         val y0 = room.positionY
-                        val x1 = x0 + room.width
-                        val y1 = y0 + room.height
-                        val corners = listOf(
-                            project(x0, y0), project(x1, y0),
-                            project(x1, y1), project(x0, y1)
-                        )
-                        val floor = Path().apply {
-                            moveTo(corners[0].x, corners[0].y)
-                            corners.drop(1).forEach { lineTo(it.x, it.y) }
+                        return when (side) {
+                            "Север" -> Triple(x0 + t * room.width, y0, z)
+                            "Юг" -> Triple(x0 + t * room.width, y0 + room.height, z)
+                            "Запад" -> Triple(x0, y0 + t * room.height, z)
+                            else -> Triple(x0 + room.width, y0 + t * room.height, z)
+                        }
+                    }
+
+                    fun drawWallFace(
+                        room: RoomPlan,
+                        side: String,
+                        t0: Float,
+                        t1: Float,
+                        z0: Float,
+                        z1: Float,
+                        fill: Color = Color(0xFF607D91).copy(alpha = 0.83f)
+                    ) {
+                        if (t1 - t0 < 0.002f || z1 - z0 < 0.005f) return
+                        val a = wallPoint(room, side, t0, z0)
+                        val b = wallPoint(room, side, t1, z0)
+                        val c = wallPoint(room, side, t1, z1)
+                        val d = wallPoint(room, side, t0, z1)
+                        val p = Path().apply {
+                            moveTo(project(a.first, a.second, a.third).x, project(a.first, a.second, a.third).y)
+                            lineTo(project(b.first, b.second, b.third).x, project(b.first, b.second, b.third).y)
+                            lineTo(project(c.first, c.second, c.third).x, project(c.first, c.second, c.third).y)
+                            lineTo(project(d.first, d.second, d.third).x, project(d.first, d.second, d.third).y)
                             close()
                         }
-                        drawPath(floor, Color(0xFF29485F))
-                        drawPath(
-                            floor,
-                            Color(0xFF8CB5D0),
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5f)
-                        )
+                        drawPath(p, fill)
+                        drawPath(p, Color(0xFFB7CFDE).copy(alpha = 0.88f),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.15f))
                     }
 
+                    fun nearestWall(room: RoomPlan, element: PlanElement): String {
+                        if (element.wall in listOf("Север", "Юг", "Запад", "Восток")) return element.wall
+                        val distances = listOf(
+                            element.y * room.height to "Север",
+                            (1f - element.y) * room.height to "Юг",
+                            element.x * room.width to "Запад",
+                            (1f - element.x) * room.width to "Восток"
+                        )
+                        return distances.minBy { it.first }.second
+                    }
+
+                    fun mountedPoint(room: RoomPlan, element: PlanElement): Triple<Float, Float, Float> {
+                        val side = nearestWall(room, element)
+                        val t = if (side == "Север" || side == "Юг") element.x else element.y
+                        val z = when (element.type) {
+                            "Розетка" -> 0.30f
+                            "Выключатель" -> 0.98f
+                            "Светильник" -> (wallHeight - 0.08f).coerceAtLeast(1.9f)
+                            "Коробка" -> (wallHeight - 0.30f).coerceAtLeast(1.8f)
+                            else -> 0.1f
+                        }
+                        return wallPoint(room, side, t.coerceIn(0f, 1f), z)
+                    }
+
+                    // Floor plates and a metric grid make room geometry easier to read.
+                    rooms.forEach { room ->
+                        val floor = Path().apply {
+                            val pts = listOf(
+                                project(room.positionX, room.positionY),
+                                project(room.positionX + room.width, room.positionY),
+                                project(room.positionX + room.width, room.positionY + room.height),
+                                project(room.positionX, room.positionY + room.height)
+                            )
+                            moveTo(pts[0].x, pts[0].y)
+                            pts.drop(1).forEach { lineTo(it.x, it.y) }
+                            close()
+                        }
+                        drawPath(floor, Color(0xFF263F50))
+                        drawPath(floor, Color(0xFF8DAFC3),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.4f))
+                        var gx = 0f
+                        while (gx <= room.width + 0.001f) {
+                            drawLine(Color(0xFF7893A5).copy(alpha = 0.18f),
+                                project(room.positionX + gx, room.positionY),
+                                project(room.positionX + gx, room.positionY + room.height), 0.8f)
+                            gx += 0.5f
+                        }
+                        var gy = 0f
+                        while (gy <= room.height + 0.001f) {
+                            drawLine(Color(0xFF7893A5).copy(alpha = 0.18f),
+                                project(room.positionX, room.positionY + gy),
+                                project(room.positionX + room.width, room.positionY + gy), 0.8f)
+                            gy += 0.5f
+                        }
+                    }
+
+                    // Wall faces are split around doors and windows; opening dimensions are schematic defaults.
                     if (showWalls) {
                         rooms.forEach { room ->
-                            val x0 = room.positionX
-                            val y0 = room.positionY
-                            val x1 = x0 + room.width
-                            val y1 = y0 + room.height
-                            val corners = listOf(
-                                Offset(x0, y0), Offset(x1, y0),
-                                Offset(x1, y1), Offset(x0, y1)
-                            )
-                            for (i in 0 until 4) {
-                                val a = corners[i]
-                                val b = corners[(i + 1) % 4]
-                                val af = project(a.x, a.y)
-                                val bf = project(b.x, b.y)
-                                val at = project(a.x, a.y, wallHeight)
-                                val bt = project(b.x, b.y, wallHeight)
-                                val wall = Path().apply {
-                                    moveTo(af.x, af.y)
-                                    lineTo(bf.x, bf.y)
-                                    lineTo(bt.x, bt.y)
-                                    lineTo(at.x, at.y)
-                                    close()
+                            listOf("Север", "Восток", "Юг", "Запад").forEach { side ->
+                                val edgeLength = if (side == "Север" || side == "Юг") room.width else room.height
+                                val openings = room.elements
+                                    .filter { (it.type == "Дверь" || it.type == "Окно") && it.wall == side }
+                                    .sortedBy { if (side == "Север" || side == "Юг") it.x else it.y }
+                                var cursor = 0f
+                                openings.forEach { opening ->
+                                    val center = (if (side == "Север" || side == "Юг") opening.x else opening.y)
+                                        .coerceIn(0f, 1f)
+                                    val halfMeters = if (opening.type == "Дверь") 0.42f else 0.60f
+                                    val half = (halfMeters / edgeLength.coerceAtLeast(0.1f)).coerceAtMost(0.45f)
+                                    val from = (center - half).coerceAtLeast(0f)
+                                    val to = (center + half).coerceAtMost(1f)
+                                    if (from > cursor) drawWallFace(room, side, cursor, from, 0f, wallHeight)
+                                    if (opening.type == "Дверь") {
+                                        drawWallFace(room, side, from, to, 2.05f, wallHeight)
+                                    } else {
+                                        drawWallFace(room, side, from, to, 0f, 0.85f)
+                                        drawWallFace(room, side, from, to, 2.05f, wallHeight)
+                                        drawWallFace(room, side, from, to, 0.85f, 2.05f,
+                                            Color(0xFF65B9D8).copy(alpha = 0.24f))
+                                    }
+                                    val lowerLeft = wallPoint(room, side, from, if (opening.type == "Окно") 0.85f else 0f)
+                                    val lowerRight = wallPoint(room, side, to, if (opening.type == "Окно") 0.85f else 0f)
+                                    val upperLeft = wallPoint(room, side, from, if (opening.type == "Дверь") 2.05f else 2.05f)
+                                    val upperRight = wallPoint(room, side, to, if (opening.type == "Дверь") 2.05f else 2.05f)
+                                    drawLine(Color(0xFFE3B878), project(lowerLeft.first, lowerLeft.second, lowerLeft.third),
+                                        project(upperLeft.first, upperLeft.second, upperLeft.third), 2f)
+                                    drawLine(Color(0xFFE3B878), project(lowerRight.first, lowerRight.second, lowerRight.third),
+                                        project(upperRight.first, upperRight.second, upperRight.third), 2f)
+                                    cursor = maxOf(cursor, to)
                                 }
-                                drawPath(wall, Color(0xFF64849B).copy(alpha = 0.72f))
-                                drawPath(
-                                    wall,
-                                    Color(0xFFA8C5D8).copy(alpha = 0.85f),
-                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.2f)
+                                if (cursor < 1f) drawWallFace(room, side, cursor, 1f, 0f, wallHeight)
+                            }
+                        }
+                    }
+
+                    // Cable routes rise from devices to the ceiling zone and follow saved plan waypoints.
+                    if (showRoutes) {
+                        val cablePalette = listOf(
+                            Color(0xFF39C5F0), Color(0xFFFFB74D), Color(0xFFB69CFF),
+                            Color(0xFF61D5A5), Color(0xFFFF7F91), Color(0xFFE7D36B)
+                        )
+                        rooms.forEach { room ->
+                            room.cables.forEachIndexed { index, cable ->
+                                val from = room.elements.firstOrNull { it.id == cable.fromElementId }
+                                val to = room.elements.firstOrNull { it.id == cable.toElementId }
+                                if (from != null && to != null) {
+                                    val a = mountedPoint(room, from)
+                                    val b = mountedPoint(room, to)
+                                    val routeZ = (wallHeight - 0.22f).coerceAtLeast(1.85f)
+                                    val points = buildList {
+                                        add(project(a.first, a.second, a.third))
+                                        add(project(a.first, a.second, routeZ))
+                                        cable.routePoints.forEach { point ->
+                                            add(project(room.positionX + point.x * room.width,
+                                                room.positionY + point.y * room.height, routeZ))
+                                        }
+                                        add(project(b.first, b.second, routeZ))
+                                        add(project(b.first, b.second, b.third))
+                                    }
+                                    val color = cablePalette[index % cablePalette.size]
+                                    points.zipWithNext().forEach { (p1, p2) ->
+                                        drawLine(Color.Black.copy(alpha = 0.42f), p1, p2, 6f)
+                                        drawLine(color, p1, p2, 2.8f)
+                                    }
+                                }
+                            }
+                        }
+
+                        apartment.interRoomCables.forEach { cable ->
+                            val fromRoom = rooms.firstOrNull { it.id == cable.fromRoomId }
+                            val toRoom = rooms.firstOrNull { it.id == cable.toRoomId }
+                            val from = fromRoom?.elements?.firstOrNull { it.id == cable.fromElementId }
+                            val to = toRoom?.elements?.firstOrNull { it.id == cable.toElementId }
+                            if (fromRoom != null && toRoom != null && from != null && to != null) {
+                                val a = mountedPoint(fromRoom, from)
+                                val b = mountedPoint(toRoom, to)
+                                val routeZ = (wallHeight - 0.20f).coerceAtLeast(1.85f)
+                                val points = listOf(
+                                    project(a.first, a.second, a.third),
+                                    project(a.first, a.second, routeZ),
+                                    project(b.first, b.second, routeZ),
+                                    project(b.first, b.second, b.third)
                                 )
-                            }
-                        }
-                    }
-
-                    rooms.forEach { room ->
-                        room.cables.forEach { cable ->
-                            val from = room.elements.firstOrNull { it.id == cable.fromElementId }
-                            val to = room.elements.firstOrNull { it.id == cable.toElementId }
-                            if (from != null && to != null) {
-                                val route = listOf(RoutePoint(from.x, from.y)) +
-                                    cable.routePoints + RoutePoint(to.x, to.y)
-                                route.zipWithNext().forEach { (a, b) ->
-                                    drawLine(
-                                        color = Color(0xFF55B9F0),
-                                        start = project(room.positionX + a.x * room.width,
-                                            room.positionY + a.y * room.height, 0.12f),
-                                        end = project(room.positionX + b.x * room.width,
-                                            room.positionY + b.y * room.height, 0.12f),
-                                        strokeWidth = 3.2f
-                                    )
+                                val color = if (cable.routeKind.contains("Стояк", ignoreCase = true))
+                                    Color(0xFFFFA64F) else Color(0xFF69D8A7)
+                                points.zipWithNext().forEach { (p1, p2) ->
+                                    drawLine(Color.Black.copy(alpha = 0.42f), p1, p2, 7f)
+                                    drawLine(color, p1, p2, 3.2f)
                                 }
                             }
                         }
                     }
 
-                    apartment.interRoomCables.forEach { cable ->
-                        val fromRoom = rooms.firstOrNull { it.id == cable.fromRoomId }
-                        val toRoom = rooms.firstOrNull { it.id == cable.toRoomId }
-                        val from = fromRoom?.elements?.firstOrNull { it.id == cable.fromElementId }
-                        val to = toRoom?.elements?.firstOrNull { it.id == cable.toElementId }
-                        if (fromRoom != null && toRoom != null && from != null && to != null) {
-                            val sx = fromRoom.positionX + from.x * fromRoom.width
-                            val sy = fromRoom.positionY + from.y * fromRoom.height
-                            val ex = toRoom.positionX + to.x * toRoom.width
-                            val ey = toRoom.positionY + to.y * toRoom.height
-                            val color = if (cable.routeKind.contains("Стояк", ignoreCase = true))
-                                Color(0xFFFFB35C) else Color(0xFF66D7A5)
-                            if (cable.routeKind.contains("Стояк", ignoreCase = true)) {
-                                val z = wallHeight * 0.85f
-                                val startFloor = project(sx, sy, 0.12f)
-                                val startTop = project(sx, sy, z)
-                                val endTop = project(ex, ey, z)
-                                val endFloor = project(ex, ey, 0.12f)
-                                drawLine(color, startFloor, startTop, 4f)
-                                drawLine(color, startTop, endTop, 4f)
-                                drawLine(color, endTop, endFloor, 4f)
-                            } else {
-                                val elbowX = ex
-                                val elbowY = sy
-                                val p1 = project(sx, sy, 0.16f)
-                                val p2 = project(elbowX, elbowY, 0.16f)
-                                val p3 = project(ex, ey, 0.16f)
-                                drawLine(color, p1, p2, 3.6f)
-                                drawLine(color, p2, p3, 3.6f)
-                            }
-                        }
-                    }
-
+                    // Wall-mounted symbols are drawn as small 3D device plates.
                     rooms.forEach { room ->
                         room.elements.forEach { element ->
-                            val wx = room.positionX + element.x * room.width
-                            val wy = room.positionY + element.y * room.height
-                            val point = project(wx, wy, 0.2f)
-                            val color = when (element.type) {
-                                "Розетка" -> Color(0xFF52C7F4)
-                                "Выключатель" -> Color(0xFFFFC45B)
-                                "Светильник" -> Color(0xFFFFE58A)
-                                "Дверь" -> Color(0xFFFFA65B)
-                                "Окно" -> Color(0xFF72D7F2)
-                                else -> Color(0xFF9CE2B8)
-                            }
-                            if (element.type == "Дверь" || element.type == "Окно") {
-                                drawLine(color, point + Offset(-7f, 0f), point + Offset(7f, 0f), 5f)
-                            } else {
-                                drawCircle(color, 6f, point)
-                                drawCircle(
-                                    Color.White,
-                                    6f,
-                                    point,
-                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.2f)
-                                )
+                            if (element.type != "Дверь" && element.type != "Окно") {
+                                val p3 = mountedPoint(room, element)
+                                val point = project(p3.first, p3.second, p3.third)
+                                val color = when (element.type) {
+                                    "Розетка" -> Color(0xFF55C8F3)
+                                    "Выключатель" -> Color(0xFFFFC45B)
+                                    "Светильник" -> Color(0xFFFFE58A)
+                                    else -> Color(0xFF70D7AA)
+                                }
+                                if (element.type == "Светильник") {
+                                    drawCircle(color.copy(alpha = 0.18f), 13f, point)
+                                    drawCircle(color, 6.5f, point)
+                                    drawLine(Color.White, point + Offset(-9f, 0f), point + Offset(9f, 0f), 1.4f)
+                                    drawLine(Color.White, point + Offset(0f, -9f), point + Offset(0f, 9f), 1.4f)
+                                } else {
+                                    drawRoundRect(Color(0xFF10202B), topLeft = point + Offset(-6.5f, -8f),
+                                        size = Size(13f, 16f),
+                                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f))
+                                    drawRoundRect(color, topLeft = point + Offset(-5f, -6.5f),
+                                        size = Size(10f, 13f),
+                                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f))
+                                    drawCircle(Color.White, 1.6f, point)
+                                }
                             }
                         }
-                        val labelPoint = project(
-                            room.positionX + room.width / 2f,
-                            room.positionY + room.height / 2f,
-                            0.28f
-                        )
+                        val label = project(room.positionX + room.width / 2f,
+                            room.positionY + room.height / 2f, 0.04f)
                         val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                             color = android.graphics.Color.WHITE
-                            textSize = 13f
-                            typeface = android.graphics.Typeface.create(
-                                android.graphics.Typeface.DEFAULT,
-                                android.graphics.Typeface.BOLD
-                            )
+                            textSize = 12f
                             textAlign = android.graphics.Paint.Align.CENTER
+                            typeface = android.graphics.Typeface.create(
+                                android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
                         }
-                        drawContext.canvas.nativeCanvas.drawText(
-                            room.name.take(16),
-                            labelPoint.x,
-                            labelPoint.y,
-                            paint
-                        )
+                        drawContext.canvas.nativeCanvas.drawText(room.name.take(18), label.x, label.y, paint)
                     }
+
+                    val hintPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = android.graphics.Color.rgb(194, 214, 226)
+                        textSize = 10f
+                    }
+                    drawContext.canvas.nativeCanvas.drawText(
+                        "ЭСКИЗ · ГЕОМЕТРИЯ ПО РАЗМЕРАМ ПРОЕКТА",
+                        12f, size.height - 12f, hintPaint
+                    )
+                } else {
+                    drawContext.canvas.nativeCanvas.drawText(
+                        "Добавь комнаты на вкладке «План»",
+                        18f, size.height / 2f,
+                        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                            color = android.graphics.Color.WHITE
+                            textSize = 14f
+                        }
+                    )
                 }
             }
 
-            Text("Поворот камеры · ${cameraAngle.roundToInt()}°")
-            Slider(
-                value = cameraAngle,
-                onValueChange = { cameraAngle = it },
-                valueRange = 0f..360f
-            )
-            Text("Условная высота стен · ${wallHeight} м")
-            Slider(
-                value = wallHeight,
-                onValueChange = { wallHeight = it },
-                valueRange = 2.2f..3.5f
-            )
+            Text("Поворот камеры · " + cameraAngle.roundToInt() + "°")
+            Slider(value = cameraAngle, onValueChange = { cameraAngle = it }, valueRange = 0f..360f)
+            Text("Наклон камеры · " + cameraPitch.roundToInt() + "°")
+            Slider(value = cameraPitch, onValueChange = { cameraPitch = it }, valueRange = 22f..62f)
+            Text("Высота стен · " + wallHeight + " м")
+            Slider(value = wallHeight, onValueChange = { wallHeight = it }, valueRange = 2.2f..3.5f)
+            Text("Масштаб")
+            Slider(value = zoom, onValueChange = { zoom = it }, valueRange = 0.7f..1.5f)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = showWalls, onCheckedChange = { showWalls = it })
-                Text("Показывать стены")
+                Text("Стены", style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.width(14.dp))
+                Checkbox(checked = showRoutes, onCheckedChange = { showRoutes = it })
+                Text("Кабельные трассы", style = MaterialTheme.typography.bodySmall)
             }
-            Text("Синие — линии внутри комнат, зелёные — межкомнатные, оранжевые — стояки. Высота стен задаётся только для визуализации; конструкция, толщина стен и проёмы пока условные.",
+            Text("Проёмы показаны условно: дверь 0,84 × 2,05 м, окно 1,20 м шириной с подоконником 0,85 м. Точные размеры пока не задаются в редакторе. Высотные участки и положение устройств в 3D — визуальное представление, не исполнительная схема и не проверка монтажа.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error)
+        }
+    }
+}
+
+@Composable
+private fun Panel3DPreview(devices: List<Device>) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Text("3D-ЭСКИЗ ЭЛЕКТРОЩИТА",
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.labelLarge)
+            Text("Аппараты отображаются в корпусе по их ряду, DIN-позиции и количеству модулей.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Canvas(Modifier.fillMaxWidth().height(244.dp)
+                .background(Color(0xFF111C27), RoundedCornerShape(10.dp))) {
+                val panelWidth = minOf(size.width - 30f, 430f)
+                val panelHeight = 218f
+                val left = (size.width - panelWidth) / 2f
+                val top = 14f
+                val right = left + panelWidth
+                val bottom = top + panelHeight
+                val topFace = Path().apply {
+                    moveTo(left, top)
+                    lineTo(left + 12f, top - 8f)
+                    lineTo(right + 12f, top - 8f)
+                    lineTo(right, top)
+                    close()
+                }
+                val sideFace = Path().apply {
+                    moveTo(right, top)
+                    lineTo(right + 12f, top - 8f)
+                    lineTo(right + 12f, bottom - 8f)
+                    lineTo(right, bottom)
+                    close()
+                }
+                drawPath(topFace, Color(0xFF536676))
+                drawPath(sideFace, Color(0xFF263642))
+                drawRoundRect(Color(0xFF0A1118), topLeft = Offset(left, top),
+                    size = Size(panelWidth, panelHeight),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(7f))
+                drawRoundRect(Color(0xFF344A5A), topLeft = Offset(left + 7f, top + 8f),
+                    size = Size(panelWidth - 14f, panelHeight - 16f),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f))
+                drawRoundRect(Color(0xFF17232D), topLeft = Offset(left + 16f, top + 30f),
+                    size = Size(panelWidth - 32f, 164f),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f))
+                val innerLeft = left + 24f
+                val innerWidth = panelWidth - 48f
+                val moduleWidth = innerWidth / MODULES_PER_ROW
+                val rowYs = listOf(top + 50f, top + 126f)
+                rowYs.forEachIndexed { rowIndex, y ->
+                    drawRoundRect(Color(0xFF8999A5), topLeft = Offset(innerLeft - 3f, y + 49f),
+                        size = Size(innerWidth + 6f, 5f),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f))
+                    drawRoundRect(Color(0xFF536574), topLeft = Offset(innerLeft - 3f, y + 47f),
+                        size = Size(innerWidth + 6f, 2f),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(1f))
+                    repeat(MODULES_PER_ROW) { slot ->
+                        val x = innerLeft + slot * moduleWidth
+                        drawRect(Color(0xFF293B48), topLeft = Offset(x, y),
+                            size = Size(moduleWidth - 1f, 43f))
+                        drawRect(Color(0xFF425765), topLeft = Offset(x, y),
+                            size = Size(moduleWidth - 1f, 43f),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 0.6f))
+                    }
+                    val devicesInRow = devices.filter { it.row == rowIndex }.sortedBy { it.start }
+                    devicesInRow.forEach { device ->
+                        val x = innerLeft + device.start * moduleWidth
+                        val width = moduleWidth * device.modules - 1.5f
+                        val bodyColor = when {
+                            device.type.contains("УЗО", true) -> Color(0xFF347F72)
+                            device.type.contains("диф", true) -> Color(0xFF8A6536)
+                            else -> Color(0xFF3B718F)
+                        }
+                        val blockSide = Path().apply {
+                            moveTo(x + 2f, y + 4f)
+                            lineTo(x + 7f, y)
+                            lineTo(x + width + 5f, y)
+                            lineTo(x + width, y + 4f)
+                            close()
+                        }
+                        drawPath(blockSide, Color(0xFF9AAAB5))
+                        drawRoundRect(Color(0xFF0B151D), topLeft = Offset(x + 1f, y + 4f),
+                            size = Size(width, 39f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f))
+                        drawRoundRect(bodyColor, topLeft = Offset(x + 2.5f, y + 5f),
+                            size = Size((width - 3f).coerceAtLeast(4f), 36f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f))
+                        val toggleWidth = minOf(11f, (width - 8f).coerceAtLeast(4f))
+                        drawRoundRect(Color(0xFFE1E7E9),
+                            topLeft = Offset(x + width / 2f - toggleWidth / 2f, y + 16f),
+                            size = Size(toggleWidth, 14f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f))
+                        drawCircle(Color(0xFF65D58B), 2f, Offset(x + width - 6f, y + 10f))
+                        val textPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                            color = android.graphics.Color.WHITE
+                            textSize = 7f
+                            textAlign = android.graphics.Paint.Align.CENTER
+                            typeface = android.graphics.Typeface.DEFAULT_BOLD
+                        }
+                        drawContext.canvas.nativeCanvas.drawText("Q" + device.id,
+                            x + width / 2f, y + 13f, textPaint)
+                        if (device.modules >= 2 && width > 35f) {
+                            textPaint.textSize = 6.5f
+                            drawContext.canvas.nativeCanvas.drawText(device.current + "A",
+                                x + width / 2f, y + 35f, textPaint)
+                        }
+                    }
+                }
+                val headerPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = android.graphics.Color.rgb(215, 229, 237)
+                    textSize = 10f
+                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+                }
+                drawContext.canvas.nativeCanvas.drawText("ЭЛЕКТРОЩИТ · 24 DIN", left + 18f, top + 23f, headerPaint)
+                val footPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = android.graphics.Color.rgb(156, 178, 191)
+                    textSize = 8f
+                }
+                drawContext.canvas.nativeCanvas.drawText("РЯД 1", left + 9f, top + 83f, footPaint)
+                drawContext.canvas.nativeCanvas.drawText("РЯД 2", left + 9f, top + 159f, footPaint)
+            }
+            Text("Объёмный эскиз корпуса и лицевых панелей. Реальные клеммы, внутренние перемычки, шины и точные размеры конкретных моделей пока не смоделированы.",
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall)
         }
     }
 }
