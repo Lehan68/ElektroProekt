@@ -1,9 +1,6 @@
 package ru.elektroproekt.app
 
 import android.content.Context
-import android.graphics.Paint
-import android.graphics.Typeface
-import android.graphics.pdf.PdfDocument
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -668,6 +665,9 @@ private fun buildProjectReportPdf(
         typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
     }
     val smallPaint = android.graphics.Paint(bodyPaint).apply { textSize = 8f }
+    val tableHeaderPaint = android.graphics.Paint(smallPaint).apply {
+        typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD)
+    }
     val headingPaint = android.graphics.Paint(bodyPaint).apply {
         color = android.graphics.Color.rgb(21, 65, 92)
         textSize = 17f
@@ -778,9 +778,7 @@ private fun buildProjectReportPdf(
             canvas!!.drawRect(margin, y - 15f, pageWidth - margin, y + 9f, headerFill)
             var x = margin
             headers.forEachIndexed { index, text ->
-                canvas!!.drawText(text.take(34), x + 4f, y, smallPaint.apply {
-                    typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD)
-                })
+                canvas!!.drawText(text.take(34), x + 4f, y, tableHeaderPaint)
                 x += widths[index]
             }
             y += headerHeight
