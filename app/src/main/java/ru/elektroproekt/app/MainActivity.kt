@@ -1202,7 +1202,12 @@ private fun PlanPage(
                                                 fromElementId = firstId,
                                                 toElementId = candidate.id,
                                                 groupName = cableGroupName.trim(),
-                                                routePoints = pendingCableWaypoints,
+                                                routePoints = buildCableWaypoints(
+                                                    plan, fromElement = plan.elements.first { it.id == firstId },
+                                                    toElement = candidate,
+                                                    waypoints = pendingCableWaypoints,
+                                                    followWalls = snapToWall
+                                                ),
                                                 cableType = cableType.ifBlank { "Не указано" },
                                                 crossSection = crossSection.ifBlank { "Не указано" }
                                             )))
@@ -1453,6 +1458,95 @@ private fun PlanPage(
         Text("Длины рассчитаны по геометрии нарисованной линии на плане. Не учитываются вертикальные подъёмы/спуски, запас кабеля, обход препятствий и фактический способ прокладки. Марка и сечение — введённые пользователем значения; электротехническая допустимость не проверяется. Не используй ведомость как основание для покупки и монтажа без проверки специалистом.",
             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
     }
+}
+
+private fun buildCableWaypoints(
+    room: RoomPlan,
+    fromElement: PlanElement,
+    toElement: PlanElement,
+    waypoints: List<RoutePoint>,
+    followWalls: Boolean
+): List<RoutePoint> {
+    if (waypoints.isEmpty()) {
+        val elbowA = RoutePoint(toElement.x, fromElement.y)
+        val elbowB = RoutePoint(fromElement.x, toElement.y)
+        val firstLength = kotlin.math.abs(toElement.x - fromElement.x) * room.width +
+            kotlin.math.abs(toElement.y - fromElement.y) * room.height
+        val secondLength = firstLength
+        return listOf(if (firstLength <= secondLength) elbowA else elbowB)
+    }
+    if (!followWalls || waypoints.size < 2) return waypoints
+
+    val w = room.width
+    val h = room.height
+    val perimeter = 2f * (w + h)
+    val epsilon = 0.0005f
+
+    fun isOnBoundary(p: RoutePoint): Boolean =
+        kotlin.math.abs(p.x) < epsilon || kotlin.math.abs(p.x - 1f) < epsilon ||
+            kotlin.math.abs(p.y) < epsilon || kotlin.math.abs(p.y - 1f) < epsilon
+
+    fun perimeterPosition(p: RoutePoint): Float = when {
+        kotlin.math.abs(p.y) < epsilon -> p.x * w
+        kotlin.math.abs(p.x - 1f) < epsilon -> w + p.y * h
+        kotlin.math.abs(p.y - 1f) < epsilon -> w + h + (1f - p.x) * w
+        else -> 2f * w + h + (1f - p.y) * h
+    }
+
+    fun cornerPoint(position: Float): RoutePoint {
+        val normalized = ((position % perimeter) + perimeter) % perimeter
+        return when {
+            normalized < epsilon || perimeter - normalized < epsilon -> RoutePoint(0f, 0f)
+            kotlin.math.abs(normalized - w) < epsilon -> RoutePoint(1f, 0f)
+            kotlin.math.abs(normalized - (w + h)) < epsilon -> RoutePoint(1f, 1f)
+            else -> RoutePoint(0f, 1f)
+        }
+    }
+
+    fun cornersBetween(a: RoutePoint, b: RoutePoint): List<RoutePoint> {
+        if (!isOnBoundary(a) || !isOnBoundary(b)) return emptyList()
+        val start = perimeterPosition(a)
+        val end = perimeterPosition(b)
+        val clockwise = (end - start + perimeter) % perimeter
+        val counterClockwise = perimeter - clockwise
+        if (clockwise <= epsilon || counterClockwise <= epsilon) return emptyList()
+
+        val candidates = listOf(0f, w, w + h, 2f * w + h)
+        return if (clockwise <= counterClockwise) {
+            candidates.flatMap { base ->
+                (-1..1).map { turn -> base + turn * perimeter }
+            }.filter { it > start + epsilon && it < start + clockwise - epsilon }
+                .sorted()
+                .map(::cornerPoint)
+        } else {
+            candidates.flatMap { base ->
+                (-1..1).map { turn -> base + turn * perimeter }
+            }.filter { it < start - epsilon && it > start - counterClockwise + epsilon }
+                .sortedDescending()
+                .map(::cornerPoint)
+        }
+    }
+
+    val expanded = mutableListOf<RoutePoint>()
+    expanded.add(waypoints.first())
+    waypoints.zipWithNext().forEach { (a, b) ->
+        expanded.addAll(cornersBetween(a, b))
+        expanded.add(b)
+    }
+    return expanded.distinctConsecutivePoints()
+}
+
+private fun List<RoutePoint>.distinctConsecutivePoints(): List<RoutePoint> {
+    val result = mutableListOf<RoutePoint>()
+    for (point in this) {
+        val last = result.lastOrNull()
+        if (last == null ||
+            kotlin.math.abs(last.x - point.x) > 0.0005f ||
+            kotlin.math.abs(last.y - point.y) > 0.0005f) {
+            result.add(point)
+        }
+    }
+    return result
 }
 
 private fun cableRouteLength(
