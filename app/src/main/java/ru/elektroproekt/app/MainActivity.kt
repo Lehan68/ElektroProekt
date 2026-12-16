@@ -69,12 +69,17 @@ private data class PlanElement(
     val wall: String = ""
 )
 
+private data class RoutePoint(val x: Float, val y: Float)
+
 private data class PlanCable(
     val id: Long,
     val fromElementId: Long,
     val toElementId: Long,
     val groupName: String,
-    val deviceId: Long? = null
+    val deviceId: Long? = null,
+    val routePoints: List<RoutePoint> = emptyList(),
+    val cableType: String = "ВВГнг(А)-LS",
+    val crossSection: String = "3×2.5 мм²"
 )
 
 private data class RoomPlan(
@@ -149,6 +154,16 @@ private fun roomToJson(room: RoomPlan) = JSONObject().apply {
             put("groupName", cable.groupName)
             if (cable.deviceId == null) put("deviceId", JSONObject.NULL)
             else put("deviceId", cable.deviceId)
+            put("cableType", cable.cableType)
+            put("crossSection", cable.crossSection)
+            val route = JSONArray()
+            cable.routePoints.forEach { point ->
+                route.put(JSONObject().apply {
+                    put("x", point.x)
+                    put("y", point.y)
+                })
+            }
+            put("routePoints", route)
         })
     }
     put("cables", connections)
@@ -186,7 +201,19 @@ private fun parseRoom(root: JSONObject, index: Int): RoomPlan {
                     toElementId = toId,
                     groupName = item.optString("groupName", "Группа 1"),
                     deviceId = if (item.has("deviceId") && !item.isNull("deviceId"))
-                        item.optLong("deviceId") else null
+                        item.optLong("deviceId") else null,
+                    routePoints = buildList {
+                        val route = item.optJSONArray("routePoints") ?: JSONArray()
+                        for (pointIndex in 0 until route.length()) {
+                            val point = route.optJSONObject(pointIndex) ?: continue
+                            add(RoutePoint(
+                                point.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f),
+                                point.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f)
+                            ))
+                        }
+                    },
+                    cableType = item.optString("cableType", "ВВГнг(А)-LS"),
+                    crossSection = item.optString("crossSection", "3×2.5 мм²")
                 ))
             }
         }
@@ -902,7 +929,11 @@ private fun PlanPage(
     var widthText by remember(plan.id, plan.width) { mutableStateOf(plan.width.toString()) }
     var heightText by remember(plan.id, plan.height) { mutableStateOf(plan.height.toString()) }
     var cableGroupName by remember(plan.id) { mutableStateOf("Группа 1") }
+    var cableType by remember(plan.id) { mutableStateOf("ВВГнг(А)-LS") }
+    var crossSection by remember(plan.id) { mutableStateOf("3×2.5 мм²") }
+    var snapToWall by remember(plan.id) { mutableStateOf(true) }
     var pendingCableStart by remember(plan.id) { mutableStateOf<Long?>(null) }
+    var pendingCableWaypoints by remember(plan.id) { mutableStateOf<List<RoutePoint>>(emptyList()) }
     var menuCableId by remember { mutableStateOf<Long?>(null) }
 
     fun updateRoom(updated: RoomPlan) {
@@ -910,6 +941,16 @@ private fun PlanPage(
             rooms = apartment.rooms.map { if (it.id == updated.id) updated else it },
             selectedRoomId = updated.id
         ))
+    }
+
+    fun wallSnap(x: Float, y: Float): RoutePoint {
+        val distances = listOf(
+            (y * plan.height) to RoutePoint(x, 0f),
+            ((1f - y) * plan.height) to RoutePoint(x, 1f),
+            (x * plan.width) to RoutePoint(0f, y),
+            ((1f - x) * plan.width) to RoutePoint(1f, y)
+        )
+        return distances.minBy { it.first }.second
     }
 
     Column(
@@ -1038,7 +1079,8 @@ private fun PlanPage(
                         selected = selected == kind,
                         onClick = {
                             selected = kind
-                            if (kind != "Кабель") pendingCableStart = null
+                            pendingCableStart = null
+                            pendingCableWaypoints = emptyList()
                         },
                         label = { Text(kind) }
                     )
@@ -1048,7 +1090,7 @@ private fun PlanPage(
 
         if (selected == "Кабель") {
             Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     OutlinedTextField(
                         value = cableGroupName,
                         onValueChange = { cableGroupName = it.take(40) },
@@ -1056,15 +1098,44 @@ private fun PlanPage(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    OutlinedTextField(
+                        value = cableType,
+                        onValueChange = { cableType = it.take(40) },
+                        label = { Text("Марка кабеля (запись вручную)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = crossSection,
+                        onValueChange = { crossSection = it.take(24) },
+                        label = { Text("Сечение (запись вручную)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = snapToWall, onCheckedChange = { snapToWall = it })
+                        Text("Промежуточные точки привязывать к стене",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
                     Text(
-                        if (pendingCableStart == null)
-                            "Нажми на первую электрическую точку, затем на вторую."
-                        else
-                            "Начало выбрано. Теперь нажми на конечную точку.",
+                        when {
+                            pendingCableStart == null ->
+                                "1) Нажми на начальную электрическую точку."
+                            else ->
+                                "2) Добавь повороты касанием пустых мест на плане. 3) Нажми на конечную точку."
+                        },
                         color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.bodySmall
                     )
-                    Text("Соединять можно розетки, выключатели, светильники и коробки.",
+                    if (pendingCableStart != null) {
+                        Text("Промежуточных поворотов: ${pendingCableWaypoints.size}",
+                            style = MaterialTheme.typography.labelSmall)
+                        TextButton(onClick = {
+                            pendingCableStart = null
+                            pendingCableWaypoints = emptyList()
+                        }) { Text("Отменить прокладку") }
+                    }
+                    Text("Тап по пустому месту добавляет угол маршрута. При включённой привязке он переносится на ближайшую стену.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -1078,8 +1149,11 @@ private fun PlanPage(
             Modifier.fillMaxWidth()
                 .height(330.dp)
                 .background(Color(0xFF202832), RoundedCornerShape(8.dp))
-                .pointerInput(selected, plan.id, plan.width, plan.height,
-                    plan.elements, pendingCableStart, cableGroupName) {
+                .pointerInput(
+                    selected, plan.id, plan.width, plan.height, plan.elements,
+                    pendingCableStart, pendingCableWaypoints, cableGroupName,
+                    cableType, crossSection, snapToWall
+                ) {
                     detectTapGestures { point ->
                         val rect = calculateRoomRect(
                             size.width.toFloat(), size.height.toFloat(), plan.width, plan.height
@@ -1099,14 +1173,24 @@ private fun PlanPage(
                                         element to (dx * dx + dy * dy)
                                     }
                                     .minByOrNull { it.second }
-                                    ?.takeIf { it.second <= 38f * 38f }?.first
+                                    ?.takeIf { it.second <= 34f * 34f }?.first
 
-                                if (candidate != null) {
+                                if (candidate == null) {
+                                    if (pendingCableStart != null) {
+                                        val bend = if (snapToWall) wallSnap(x, y)
+                                            else RoutePoint(x, y)
+                                        if (pendingCableWaypoints.lastOrNull() != bend) {
+                                            pendingCableWaypoints = pendingCableWaypoints + bend
+                                        }
+                                    }
+                                } else {
                                     val firstId = pendingCableStart
                                     if (firstId == null) {
                                         pendingCableStart = candidate.id
+                                        pendingCableWaypoints = emptyList()
                                     } else if (firstId == candidate.id) {
                                         pendingCableStart = null
+                                        pendingCableWaypoints = emptyList()
                                     } else {
                                         val alreadyExists = plan.cables.any {
                                             (it.fromElementId == firstId && it.toElementId == candidate.id) ||
@@ -1117,10 +1201,14 @@ private fun PlanPage(
                                                 id = nextElementId(),
                                                 fromElementId = firstId,
                                                 toElementId = candidate.id,
-                                                groupName = cableGroupName.trim()
+                                                groupName = cableGroupName.trim(),
+                                                routePoints = pendingCableWaypoints,
+                                                cableType = cableType.ifBlank { "Не указано" },
+                                                crossSection = crossSection.ifBlank { "Не указано" }
                                             )))
                                         }
                                         pendingCableStart = null
+                                        pendingCableWaypoints = emptyList()
                                     }
                                 }
                             } else if (selected == "Дверь" || selected == "Окно") {
@@ -1168,12 +1256,34 @@ private fun PlanPage(
                 val from = plan.elements.firstOrNull { it.id == cable.fromElementId }
                 val to = plan.elements.firstOrNull { it.id == cable.toElementId }
                 if (from != null && to != null) {
+                    val route = listOf(RoutePoint(from.x, from.y)) +
+                        cable.routePoints + RoutePoint(to.x, to.y)
+                    route.zipWithNext().forEach { (a, b) ->
+                        drawLine(
+                            Color(0xFF36CFA1),
+                            Offset(rect.left + a.x * rect.width, rect.top + a.y * rect.height),
+                            Offset(rect.left + b.x * rect.width, rect.top + b.y * rect.height),
+                            strokeWidth = 3.5f
+                        )
+                    }
+                }
+            }
+
+            val pendingStart = plan.elements.firstOrNull { it.id == pendingCableStart }
+            if (pendingStart != null) {
+                val route = listOf(RoutePoint(pendingStart.x, pendingStart.y)) +
+                    pendingCableWaypoints
+                route.zipWithNext().forEach { (a, b) ->
                     drawLine(
-                        Color(0xFF36CFA1),
-                        Offset(rect.left + from.x * rect.width, rect.top + from.y * rect.height),
-                        Offset(rect.left + to.x * rect.width, rect.top + to.y * rect.height),
-                        strokeWidth = 3.5f
+                        Color(0xFFFFB74D),
+                        Offset(rect.left + a.x * rect.width, rect.top + a.y * rect.height),
+                        Offset(rect.left + b.x * rect.width, rect.top + b.y * rect.height),
+                        strokeWidth = 2.5f
                     )
+                }
+                route.lastOrNull()?.let { last ->
+                    drawCircle(Color(0xFFFFB74D), 5f,
+                        Offset(rect.left + last.x * rect.width, rect.top + last.y * rect.height))
                 }
             }
 
@@ -1237,10 +1347,19 @@ private fun PlanPage(
             Text("Длина: ${plan.height} м", style = MaterialTheme.typography.labelSmall)
         }
 
-        Text("Кабельные соединения · ${plan.cables.size}",
+        Text("ВЕДОМОСТЬ КАБЕЛЬНЫХ ЛИНИЙ · ${plan.cables.size}",
             style = MaterialTheme.typography.titleMedium)
+        val totalLength = plan.cables.sumOf { cable ->
+            val from = plan.elements.firstOrNull { it.id == cable.fromElementId }
+            val to = plan.elements.firstOrNull { it.id == cable.toElementId }
+            if (from == null || to == null) 0.0
+            else cableRouteLength(plan, cable, from, to).toDouble()
+        }
+        Text("Суммарная длина по нарисованным маршрутам: ${totalLength.formatMeters()} м",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary)
         if (plan.cables.isEmpty()) {
-            Text("Выбери режим «Кабель» и последовательно нажми на две электрические точки.",
+            Text("Выбери режим «Кабель»: первая точка — начало, пустые места — повороты, последняя точка — конец.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -1248,19 +1367,25 @@ private fun PlanPage(
             val from = plan.elements.firstOrNull { it.id == cable.fromElementId }
             val to = plan.elements.firstOrNull { it.id == cable.toElementId }
             val linkedDevice = devices.firstOrNull { it.id == cable.deviceId }
+            val length = if (from != null && to != null)
+                cableRouteLength(plan, cable, from, to) else 0f
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(cable.groupName, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "${from?.type ?: "Точка"} → ${to?.type ?: "Точка"} · ${linkedDevice?.name ?: "Аппарат не назначен"}",
+                        "${from?.type ?: "Точка"} → ${to?.type ?: "Точка"} · ${length.formatMeters()} м",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Text("${cable.cableType} · ${cable.crossSection}",
+                        style = MaterialTheme.typography.labelMedium)
+                    Text("Аппарат: ${linkedDevice?.let { "Q${it.id} · ${it.name}" } ?: "не назначен"}",
+                        style = MaterialTheme.typography.labelSmall)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box {
                             TextButton(onClick = { menuCableId = cable.id }) {
                                 Text(if (linkedDevice == null) "Назначить аппарат щита"
-                                    else "Аппарат: Q${linkedDevice.id}")
+                                    else "Изменить аппарат")
                             }
                             DropdownMenu(
                                 expanded = menuCableId == cable.id,
@@ -1291,7 +1416,7 @@ private fun PlanPage(
                         Spacer(Modifier.weight(1f))
                         TextButton(onClick = {
                             updateRoom(plan.copy(cables = plan.cables.filterNot { it.id == cable.id }))
-                        }) { Text("Удалить линию") }
+                        }) { Text("Удалить") }
                     }
                 }
             }
@@ -1317,14 +1442,32 @@ private fun PlanPage(
                                 it.fromElementId == element.id || it.toElementId == element.id
                             }
                         ))
-                        if (pendingCableStart == element.id) pendingCableStart = null
+                        if (pendingCableStart == element.id) {
+                            pendingCableStart = null
+                            pendingCableWaypoints = emptyList()
+                        }
                     }) { Text("Удалить") }
                 }
             }
         }
-        Text("Линии показывают только графические соединения точек. Фактическая трасса, длина, способ прокладки, сечение, токовая нагрузка, падение напряжения и согласование защиты не рассчитываются. Не используй чертёж как готовый монтажный проект.",
+        Text("Длины рассчитаны по геометрии нарисованной линии на плане. Не учитываются вертикальные подъёмы/спуски, запас кабеля, обход препятствий и фактический способ прокладки. Марка и сечение — введённые пользователем значения; электротехническая допустимость не проверяется. Не используй ведомость как основание для покупки и монтажа без проверки специалистом.",
             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
     }
+}
+
+private fun cableRouteLength(
+    room: RoomPlan,
+    cable: PlanCable,
+    from: PlanElement,
+    to: PlanElement
+): Float {
+    val points = listOf(RoutePoint(from.x, from.y)) +
+        cable.routePoints + RoutePoint(to.x, to.y)
+    return points.zipWithNext().sumOf { (a, b) ->
+        val dx = (b.x - a.x) * room.width
+        val dy = (b.y - a.y) * room.height
+        kotlin.math.sqrt((dx * dx + dy * dy).toDouble())
+    }.toFloat()
 }
 
 private fun Float.formatMeters(): String =
