@@ -927,6 +927,7 @@ private fun BoardPage(
     nextPanelConnectionId: () -> Long
 ) {
     var catalogOpen by remember { mutableStateOf(false) }
+    var connectionDialogOpen by remember { mutableStateOf(false) }
     val occupied = devices.sumOf { it.modules }
     val free = ROWS * MODULES_PER_ROW - occupied
     Column(
@@ -951,6 +952,72 @@ private fun BoardPage(
             onBusConfigurationChange = onBusConfigurationChange,
             connections = panelConnections
         )
+        Divider()
+        Text("СОЕДИНЕНИЯ КЛЕММ И ШИН", color = MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.labelLarge)
+        Text("Создавай каждую связь вручную: исходный аппарат и клемма, конечная клемма другого аппарата или выбранная шина. Цвет проводника задаётся явно.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OutlinedButton(
+            onClick = { connectionDialogOpen = true },
+            enabled = devices.isNotEmpty(),
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("+ Добавить соединение проводника") }
+        if (panelConnections.isEmpty()) {
+            Text("Соединений пока нет. Добавь аппараты и шины выше, затем создай связи вручную.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            panelConnections.forEach { connection ->
+                val from = devices.firstOrNull { it.id == connection.fromDeviceId }
+                val to = devices.firstOrNull { it.id == connection.toDeviceId }
+                val destination = if (connection.toKind == "Шина") {
+                    "Шина @{connection.busbar}"
+                } else {
+                    "Q@{connection.toDeviceId} · @{to?.name ?: "не найден"} · @{connection.toSide.lowercase()} · клемма @{connection.toTerminal}"
+                }
+                Card(Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(12.dp).background(Color(conductorColorKey(connection.conductor)), RoundedCornerShape(3.dp)))
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(connection.label.ifBlank { "Проводник @{connection.conductor} · @{connection.crossSection}" },
+                                fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Q@{connection.fromDeviceId} · @{from?.name ?: "не найден"} · @{connection.fromSide.lowercase()} · клемма @{connection.fromTerminal}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Text("→ $destination",
+                                style = MaterialTheme.typography.bodySmall)
+                            Text("@{connection.conductor} · @{connection.crossSection}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(onClick = {
+                            onPanelConnectionsChange(panelConnections.filterNot { it.id == connection.id })
+                        }) { Text("Удалить") }
+                    }
+                }
+            }
+        }
+        val connectionWarnings = panelConnectionWarnings(devices.toList(), busConfiguration, panelConnections)
+        if (connectionWarnings.isNotEmpty()) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("ПРОВЕРКА СОЕДИНЕНИЙ · @{connectionWarnings.size}",
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        fontWeight = FontWeight.Bold)
+                    connectionWarnings.forEach { warning ->
+                        Text("• $warning", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer)
+                    }
+                }
+            }
+        } else if (panelConnections.isNotEmpty()) {
+            Text("Логическая проверка связей пройдена: все указанные аппараты, клеммы и выбранные шины найдены. Это не электротехнический расчёт.",
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.bodySmall)
+        }
         if (message.isNotBlank()) {
             Text(message, color = if (message.contains("занято") ||
                 message.contains("Не хватает") || message.contains("нет свободного"))
@@ -1003,6 +1070,278 @@ private fun BoardPage(
             }
         )
     }
+    if (connectionDialogOpen) {
+        PanelConnectionDialog(
+            devices = devices.toList(),
+            busConfiguration = busConfiguration,
+            existingConnections = panelConnections,
+            nextId = nextPanelConnectionId,
+            onDismiss = { connectionDialogOpen = false },
+            onSave = { connection ->
+                onPanelConnectionsChange(panelConnections + connection)
+                connectionDialogOpen = false
+            }
+        )
+    }
+}
+
+
+@Composable
+private fun ConnectionStringChoice(
+    label: String,
+    selectedValue: String,
+    options: List<String>,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(label, style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Box(Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = { expanded = true },
+                enabled = options.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(selectedValue.ifBlank { "Выбрать" }, maxLines = 1)
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                options.forEach { option ->
+                    DropdownMenuItem(
+                        text = { Text(option) },
+                        onClick = {
+                            onSelect(option)
+                            expanded = false
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PanelConnectionDialog(
+    devices: List<Device>,
+    busConfiguration: BusConfiguration,
+    existingConnections: List<PanelConnection>,
+    nextId: () -> Long,
+    onDismiss: () -> Unit,
+    onSave: (PanelConnection) -> Unit
+) {
+    val orderedDevices = devices.sortedWith(compareBy<Device> { it.row }.thenBy { it.start })
+    var fromDeviceId by remember { mutableLongStateOf(orderedDevices.firstOrNull()?.id ?: -1L) }
+    var fromSide by remember { mutableStateOf("Низ") }
+    var fromTerminal by remember { mutableIntStateOf(1) }
+    var toKind by remember { mutableStateOf("Шина") }
+    var toDeviceId by remember {
+        mutableLongStateOf(orderedDevices.firstOrNull { it.id != fromDeviceId }?.id ?: -1L)
+    }
+    var toSide by remember { mutableStateOf("Верх") }
+    var toTerminal by remember { mutableIntStateOf(1) }
+    val enabledBusbars = buildList {
+        if (busConfiguration.showN) add("N")
+        if (busConfiguration.showPe) add("PE")
+        if (busConfiguration.showPen) add("PEN")
+    }
+    var busbar by remember { mutableStateOf(enabledBusbars.firstOrNull() ?: "") }
+    var conductor by remember { mutableStateOf("L") }
+    var crossSection by remember { mutableStateOf("2.5 мм²") }
+    var label by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+
+    val fromDevice = orderedDevices.firstOrNull { it.id == fromDeviceId }
+    val toDevice = orderedDevices.firstOrNull { it.id == toDeviceId }
+    val fromTerminals = (1..(fromDevice?.let { terminalCountFor(it) } ?: 1)).map {
+        it.toLong() to "Клемма $it"
+    }
+    val toTerminals = (1..(toDevice?.let { terminalCountFor(it) } ?: 1)).map {
+        it.toLong() to "Клемма $it"
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Новое соединение проводника") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 570.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("1. Откуда подключаем",
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold)
+                CableChoice(
+                    label = "Аппарат",
+                    selectedValue = fromDevice?.let { "Q${it.id} · ${it.name}" } ?: "Нет аппарата",
+                    options = orderedDevices.map { it.id to "Q${it.id} · ${it.name}" },
+                    onSelect = {
+                        fromDeviceId = it
+                        fromTerminal = 1
+                    }
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ConnectionStringChoice(
+                        label = "Сторона",
+                        selectedValue = fromSide,
+                        options = listOf("Верх", "Низ"),
+                        onSelect = { fromSide = it },
+                        modifier = Modifier.weight(1f)
+                    )
+                    CableChoice(
+                        label = "Номер клеммы",
+                        selectedValue = "Клемма $fromTerminal",
+                        options = fromTerminals,
+                        onSelect = { fromTerminal = it.toInt() },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Divider()
+                Text("2. Куда подключаем",
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold)
+                ConnectionStringChoice(
+                    label = "Тип назначения",
+                    selectedValue = toKind,
+                    options = listOf("Шина", "Аппарат"),
+                    onSelect = {
+                        toKind = it
+                        if (it == "Шина") {
+                            busbar = enabledBusbars.firstOrNull() ?: ""
+                            if (busbar.isNotBlank()) conductor = busbar
+                        } else {
+                            conductor = "L"
+                        }
+                    }
+                )
+                if (toKind == "Шина") {
+                    ConnectionStringChoice(
+                        label = "Шина",
+                        selectedValue = busbar,
+                        options = enabledBusbars,
+                        onSelect = {
+                            busbar = it
+                            conductor = it
+                        }
+                    )
+                    if (enabledBusbars.isEmpty()) {
+                        Text("Сначала включи на 3D-эскизе нужную шину N, PE или PEN.",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                } else {
+                    CableChoice(
+                        label = "Конечный аппарат",
+                        selectedValue = toDevice?.let { "Q${it.id} · ${it.name}" } ?: "Выбрать аппарат",
+                        options = orderedDevices.map { it.id to "Q${it.id} · ${it.name}" },
+                        onSelect = {
+                            toDeviceId = it
+                            toTerminal = 1
+                        }
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ConnectionStringChoice(
+                            label = "Сторона",
+                            selectedValue = toSide,
+                            options = listOf("Верх", "Низ"),
+                            onSelect = { toSide = it },
+                            modifier = Modifier.weight(1f)
+                        )
+                        CableChoice(
+                            label = "Номер клеммы",
+                            selectedValue = "Клемма $toTerminal",
+                            options = toTerminals,
+                            onSelect = { toTerminal = it.toInt() },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                Divider()
+                Text("3. Параметры проводника",
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold)
+                ConnectionStringChoice(
+                    label = "Проводник",
+                    selectedValue = conductor,
+                    options = listOf("L", "N", "PE", "PEN"),
+                    onSelect = { conductor = it }
+                )
+                OutlinedTextField(
+                    value = crossSection,
+                    onValueChange = { crossSection = it.take(24) },
+                    label = { Text("Сечение проводника (запись вручную)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it.take(48) },
+                    label = { Text("Маркировка / назначение (необязательно)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("Для подключения к шине тип проводника должен совпадать с её обозначением. Для фазы L подключай клемму другого аппарата, не к шине N/PE/PEN.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (error.isNotBlank()) {
+                    Text(error, color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val validFrom = fromDevice
+                val validTo = toDevice
+                when {
+                    validFrom == null -> error = "Выбери исходный аппарат."
+                    fromTerminal !in 1..terminalCountFor(validFrom) -> error = "Номер исходной клеммы не существует."
+                    crossSection.isBlank() -> error = "Укажи сечение проводника."
+                    toKind == "Шина" && (busbar !in enabledBusbars || conductor != busbar) ->
+                        error = "Включи нужную шину и выбери такой же тип проводника."
+                    toKind == "Аппарат" && validTo == null -> error = "Выбери конечный аппарат."
+                    toKind == "Аппарат" && toTerminal !in 1..terminalCountFor(validTo!!) ->
+                        error = "Номер конечной клеммы не существует."
+                    toKind == "Аппарат" && validFrom.id == validTo!!.id &&
+                        fromSide == toSide && fromTerminal == toTerminal ->
+                        error = "Нельзя соединить клемму саму с собой."
+                    else -> {
+                        val draft = PanelConnection(
+                            id = nextId(),
+                            fromDeviceId = validFrom!!.id,
+                            fromSide = fromSide,
+                            fromTerminal = fromTerminal,
+                            toKind = toKind,
+                            toDeviceId = if (toKind == "Аппарат") validTo!!.id else 0L,
+                            toSide = toSide,
+                            toTerminal = toTerminal,
+                            busbar = if (toKind == "Шина") busbar else "",
+                            conductor = conductor,
+                            crossSection = crossSection.trim(),
+                            label = label.trim()
+                        )
+                        val duplicate = existingConnections.any { old ->
+                            val oldA = endpointKey(old.fromDeviceId, old.fromSide, old.fromTerminal)
+                            val oldB = if (old.toKind == "Аппарат")
+                                endpointKey(old.toDeviceId, old.toSide, old.toTerminal)
+                            else "BUS:${old.busbar}"
+                            val newA = endpointKey(draft.fromDeviceId, draft.fromSide, draft.fromTerminal)
+                            val newB = if (draft.toKind == "Аппарат")
+                                endpointKey(draft.toDeviceId, draft.toSide, draft.toTerminal)
+                            else "BUS:${draft.busbar}"
+                            listOf(oldA, oldB).sorted() == listOf(newA, newB).sorted() &&
+                                old.conductor == draft.conductor
+                        }
+                        if (duplicate) error = "Такая связь уже существует."
+                        else onSave(draft)
+                    }
+                }
+            }) { Text("Добавить связь") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+    )
 }
 
 @Composable
