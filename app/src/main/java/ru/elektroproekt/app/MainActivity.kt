@@ -2612,10 +2612,10 @@ private fun panelConnectionJournalCsv(
     connections.forEachIndexed { index, connection ->
         val from = devices.firstOrNull { it.id == connection.fromDeviceId }
         val fromName = from?.let { "Q${it.id} · ${it.name}" } ?: "Аппарат не найден"
+        val to = devices.firstOrNull { it.id == connection.toDeviceId }
         val destination = if (connection.toKind == "Шина") {
             "Шина ${connection.busbar}"
         } else {
-            val to = devices.firstOrNull { it.id == connection.toDeviceId }
             to?.let { "Q${it.id} · ${it.name}" } ?: "Аппарат не найден"
         }
         val destinationSide = if (connection.toKind == "Аппарат") connection.toSide else ""
