@@ -1941,6 +1941,199 @@ private fun ApartmentOverview(apartment: ApartmentPlan) {
     }
 }
 
+
+private data class CableCircuit(
+    val id: String,
+    val deviceId: Long?,
+    val groupName: String,
+    val endpoints: String,
+    val cableSpec: String,
+    val lengthLabel: String,
+    val routeKind: String
+)
+
+private fun buildCableCircuits(apartment: ApartmentPlan): List<CableCircuit> = buildList {
+    apartment.rooms.forEach { room ->
+        room.cables.forEach { cable ->
+            val from = room.elements.firstOrNull { it.id == cable.fromElementId }
+            val to = room.elements.firstOrNull { it.id == cable.toElementId }
+            val length = if (from != null && to != null) {
+                cableRouteLength(room, cable, from, to).formatMeters() + " м"
+            } else {
+                "не рассчитано"
+            }
+            add(CableCircuit(
+                id = "room-\${room.id}-\${cable.id}",
+                deviceId = cable.deviceId,
+                groupName = cable.groupName,
+                endpoints = "\${room.name}: \${from?.type ?: "точка?"} → \${to?.type ?: "точка?"}",
+                cableSpec = "\${cable.cableType} · \${cable.crossSection}",
+                lengthLabel = length,
+                routeKind = "Внутри комнаты"
+            ))
+        }
+    }
+    apartment.interRoomCables.forEach { cable ->
+        val fromRoom = apartment.rooms.firstOrNull { it.id == cable.fromRoomId }
+        val toRoom = apartment.rooms.firstOrNull { it.id == cable.toRoomId }
+        val from = fromRoom?.elements?.firstOrNull { it.id == cable.fromElementId }
+        val to = toRoom?.elements?.firstOrNull { it.id == cable.toElementId }
+        add(CableCircuit(
+            id = "inter-\${cable.id}",
+            deviceId = cable.deviceId,
+            groupName = cable.groupName,
+            endpoints = "\${fromRoom?.name ?: "комната?"}: \${from?.type ?: "точка?"} → \${toRoom?.name ?: "комната?"}: \${to?.type ?: "точка?"}",
+            cableSpec = "\${cable.cableType} · \${cable.crossSection}",
+            lengthLabel = "\${cable.estimatedLength.formatMeters()} м · вручную",
+            routeKind = cable.routeKind
+        ))
+    }
+}
+
+@Composable
+private fun CableCircuitDetails(circuit: CableCircuit) {
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 5.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(circuit.groupName, fontWeight = FontWeight.SemiBold)
+        Text(circuit.endpoints, style = MaterialTheme.typography.bodySmall)
+        Text("\${circuit.cableSpec} · \${circuit.lengthLabel}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(circuit.routeKind, style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun OneLineDiagram(devices: List<Device>, apartment: ApartmentPlan) {
+    val orderedDevices = devices.sortedWith(compareBy<Device> { it.row }.thenBy { it.start })
+    val circuits = buildCableCircuits(apartment)
+    val mainDevice = orderedDevices.firstOrNull {
+        "\${it.name} \${it.line} \${it.type}".contains("ввод", ignoreCase = true)
+    }
+    val mainCircuits = circuits.filter { mainDevice != null && it.deviceId == mainDevice.id }
+    val branchDevices = orderedDevices.filter { it.id != mainDevice?.id }
+    val knownDeviceIds = orderedDevices.map { it.id }.toSet()
+    val unassigned = circuits.filter { it.deviceId == null || it.deviceId !in knownDeviceIds }
+    val assignedCount = circuits.size - unassigned.size
+
+    Card(Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("ОДНОЛИНЕЙНАЯ СХЕМА ЩИТА",
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.labelLarge)
+            Text("Линий: \${circuits.size} · назначено аппаратам: $assignedCount · без назначения: \${unassigned.size}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+            if (mainDevice != null) {
+                Card(
+                    Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("ВВОД · Q\${mainDevice.id}", color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelMedium)
+                        Text(mainDevice.name, fontWeight = FontWeight.Bold)
+                        Text("\${mainDevice.type} · \${mainDevice.current} А · \${mainDevice.poles}P",
+                            style = MaterialTheme.typography.bodySmall)
+                        Text("\${mainDevice.manufacturer} · \${mainDevice.model}",
+                            style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                Canvas(Modifier.fillMaxWidth().height(22.dp)) {
+                    drawLine(
+                        color = Color(0xFF75BFEA),
+                        start = Offset(size.width / 2f, 0f),
+                        end = Offset(size.width / 2f, size.height),
+                        strokeWidth = 3f
+                    )
+                }
+                if (mainCircuits.isNotEmpty()) {
+                    Text("Линии, назначенные вводному аппарату",
+                        style = MaterialTheme.typography.labelMedium)
+                    mainCircuits.forEach { circuit -> CableCircuitDetails(circuit) }
+                }
+            } else {
+                Text("Вводной аппарат не распознан. Назови его «Вводной автомат» или укажи слово «Ввод» в поле линии на вкладке «Щит».",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall)
+            }
+
+            branchDevices.forEach { device ->
+                val branchCircuits = circuits.filter { it.deviceId == device.id }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Canvas(Modifier.width(34.dp).height(92.dp)) {
+                        val branchY = size.height / 2f
+                        drawLine(
+                            color = Color(0xFF75BFEA),
+                            start = Offset(4f, 0f),
+                            end = Offset(4f, size.height),
+                            strokeWidth = 3f
+                        )
+                        drawLine(
+                            color = Color(0xFF75BFEA),
+                            start = Offset(4f, branchY),
+                            end = Offset(size.width, branchY),
+                            strokeWidth = 3f
+                        )
+                        drawCircle(
+                            color = Color(0xFF75BFEA),
+                            radius = 4f,
+                            center = Offset(4f, branchY)
+                        )
+                    }
+                    Card(Modifier.weight(1f)) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("Q\${device.id} · \${device.type}", color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelMedium)
+                            Text(device.name, fontWeight = FontWeight.SemiBold)
+                            Text("\${device.current} А · \${device.poles}P · \${device.diffType.ifBlank { "тип не указан" }}",
+                                style = MaterialTheme.typography.bodySmall)
+                            if (branchCircuits.isEmpty()) {
+                                Text("Отходящие линии не назначены",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            } else {
+                                Divider()
+                                branchCircuits.forEach { circuit ->
+                                    CableCircuitDetails(circuit)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (unassigned.isNotEmpty()) {
+                Divider()
+                Text("ЛИНИИ БЕЗ НАЗНАЧЕННОГО АППАРАТА",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.labelMedium)
+                unassigned.forEach { circuit ->
+                    CableCircuitDetails(circuit)
+                }
+            }
+            if (circuits.isEmpty()) {
+                Text("Добавь кабельные линии на вкладке «План», затем назначь им аппараты. Здесь они появятся в виде ветвей.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text("Схема строится по назначению линий в проекте. Она не моделирует электрические контакты, шины N/PE/PEN, фазировку, селективность и не проверяет соответствие соединений нормам.",
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
 @Composable
 private fun SchemePage(
     modifier: Modifier,
@@ -1986,6 +2179,7 @@ private fun SchemePage(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         ApartmentOverview(apartment)
+        OneLineDiagram(devices, apartment)
         Text("ВЕДОМОСТЬ АППАРАТОВ", color = MaterialTheme.colorScheme.primary,
             style = MaterialTheme.typography.labelLarge)
         devices.sortedWith(compareBy<Device> { it.row }.thenBy { it.start }).forEachIndexed { i, d ->
