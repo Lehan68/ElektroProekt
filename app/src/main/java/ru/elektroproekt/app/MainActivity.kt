@@ -1047,7 +1047,7 @@ private fun BoardPage(
                 val destination = if (connection.toKind == "Шина") {
                     "Шина ${connection.busbar}"
                 } else {
-                    "Q${connection.toDeviceId} · ${to?.name ?: "не найден"} · ${connection.toSide.lowercase()} · клемма ${connection.toTerminal}"
+                    "Q${connection.toDeviceId} · ${to?.name ?: "не найден"} · ${connection.toSide.lowercase()} · ${terminalLabelFor(to, connection.toSide, connection.toTerminal)}"
                 }
                 Card(Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1057,7 +1057,7 @@ private fun BoardPage(
                             Text(connection.label.ifBlank { "Проводник ${connection.conductor} · ${connection.crossSection}" },
                                 fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Q${connection.fromDeviceId} · ${from?.name ?: "не найден"} · ${connection.fromSide.lowercase()} · клемма ${connection.fromTerminal}",
+                                "Q${connection.fromDeviceId} · ${from?.name ?: "не найден"} · ${connection.fromSide.lowercase()} · ${terminalLabelFor(from, connection.fromSide, connection.fromTerminal)}",
                                 style = MaterialTheme.typography.bodySmall
                             )
                             Text("→ $destination",
@@ -1125,6 +1125,11 @@ private fun BoardPage(
                     Text("${d.manufacturer.ifBlank { "Производитель не указан" }} · ${d.model} · ряд ${d.row + 1}, модуль ${d.start + 1}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val terminalSummary = terminalLabelsSummary(d)
+                    if (terminalSummary.isNotBlank()) {
+                        Text(terminalSummary, style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary)
+                    }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(onClick = { onEdit(d) }) { Text("Изменить") }
                         TextButton(onClick = { onDelete(d) }) {
@@ -1254,10 +1259,10 @@ private fun PanelConnectionDialog(
     val fromDevice = orderedDevices.firstOrNull { it.id == fromDeviceId }
     val toDevice = orderedDevices.firstOrNull { it.id == toDeviceId }
     val fromTerminals = (1..(fromDevice?.let { terminalCountFor(it) } ?: 1)).map {
-        it.toLong() to "Клемма $it"
+        it.toLong() to terminalLabelFor(fromDevice, fromSide, it)
     }
     val toTerminals = (1..(toDevice?.let { terminalCountFor(it) } ?: 1)).map {
-        it.toLong() to "Клемма $it"
+        it.toLong() to terminalLabelFor(toDevice, toSide, it)
     }
 
     AlertDialog(
@@ -1290,7 +1295,7 @@ private fun PanelConnectionDialog(
                     )
                     CableChoice(
                         label = "Номер клеммы",
-                        selectedValue = "Клемма $fromTerminal",
+                        selectedValue = terminalLabelFor(fromDevice, fromSide, fromTerminal),
                         options = fromTerminals,
                         onSelect = { fromTerminal = it.toInt() },
                         modifier = Modifier.weight(1f)
@@ -1350,7 +1355,7 @@ private fun PanelConnectionDialog(
                         )
                         CableChoice(
                             label = "Номер клеммы",
-                            selectedValue = "Клемма $toTerminal",
+                            selectedValue = terminalLabelFor(toDevice, toSide, toTerminal),
                             options = toTerminals,
                             onSelect = { toTerminal = it.toInt() },
                             modifier = Modifier.weight(1f)
@@ -2600,8 +2605,8 @@ private fun panelConnectionJournalCsv(
     connections: List<PanelConnection>
 ): String {
     val rows = mutableListOf(
-        listOf("№", "ID связи", "Маркировка / назначение", "Откуда · аппарат", "Сторона", "Клемма",
-            "Куда · назначение", "Проводник", "Сечение", "Замечания")
+        listOf("№", "ID связи", "Маркировка / назначение", "Откуда · аппарат", "Сторона", "Клемма откуда",
+            "Куда · назначение с клеммой", "Проводник", "Сечение", "Замечания")
     )
     val warnings = panelConnectionWarnings(devices, busConfiguration, connections)
     connections.forEachIndexed { index, connection ->
@@ -2623,9 +2628,9 @@ private fun panelConnectionJournalCsv(
             connection.label,
             fromName,
             connection.fromSide,
-            connection.fromTerminal.toString(),
+            terminalLabelFor(from, connection.fromSide, connection.fromTerminal),
             if (connection.toKind == "Аппарат")
-                "$destination · ${destinationSide.lowercase()} · клемма $destinationTerminal"
+                "$destination · ${destinationSide.lowercase()} · ${terminalLabelFor(to, destinationSide, connection.toTerminal)}"
             else destination,
             connection.conductor,
             connection.crossSection,
@@ -3696,7 +3701,7 @@ private fun PanelConnectionSchedule(
                     val destination = if (connection.toKind == "Шина") {
                         "Шина ${connection.busbar}"
                     } else {
-                        "Q${connection.toDeviceId} · ${to?.name ?: "не найден"} · ${connection.toSide.lowercase()} · клемма ${connection.toTerminal}"
+                        "Q${connection.toDeviceId} · ${to?.name ?: "не найден"} · ${connection.toSide.lowercase()} · ${terminalLabelFor(to, connection.toSide, connection.toTerminal)}"
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(12.dp).background(
@@ -3708,7 +3713,7 @@ private fun PanelConnectionSchedule(
                             Text(connection.label.ifBlank { "Проводник ${connection.conductor}" },
                                 fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Q${connection.fromDeviceId} · ${from?.name ?: "не найден"} · ${connection.fromSide.lowercase()} · клемма ${connection.fromTerminal}",
+                                "Q${connection.fromDeviceId} · ${from?.name ?: "не найден"} · ${connection.fromSide.lowercase()} · ${terminalLabelFor(from, connection.fromSide, connection.fromTerminal)}",
                                 style = MaterialTheme.typography.bodySmall
                             )
                             Text("→ $destination",
