@@ -625,6 +625,7 @@ private fun ElectroApp() {
                 )
                 Page.SCHEME -> SchemePage(
                     Modifier.padding(padding), devices, apartmentPlan,
+                    onChange = { apartmentPlan = it },
                     onExportCableJournal = { cableCsvLauncher.launch("ElektroProekt-cables.csv") },
                     nextCableId = { nextPlanElementId++ }
                 )
@@ -1759,6 +1760,7 @@ private fun SchemePage(
     modifier: Modifier,
     devices: List<Device>,
     apartment: ApartmentPlan,
+    onChange: (ApartmentPlan) -> Unit,
     onExportCableJournal: () -> Unit,
     nextCableId: () -> Long
 ) {
