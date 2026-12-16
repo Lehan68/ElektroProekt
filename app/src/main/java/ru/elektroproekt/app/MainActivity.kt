@@ -1668,8 +1668,8 @@ private fun Float.formatMeters(): String =
 
 private fun cableJournalCsv(apartment: ApartmentPlan, devices: List<Device>): String {
     val rows = mutableListOf(
-        listOf("Комната", "Группа", "Начальная точка", "Конечная точка",
-            "Тип/марка кабеля", "Сечение", "Аппарат щита", "Оценочная длина, м")
+        listOf("Комната / маршрут", "Вид трассы", "Группа", "Начальная точка", "Конечная точка",
+            "Тип/марка кабеля", "Сечение", "Аппарат щита", "Длина, м")
     )
     apartment.rooms.forEach { room ->
         room.cables.forEach { cable ->
@@ -1681,6 +1681,7 @@ private fun cableJournalCsv(apartment: ApartmentPlan, devices: List<Device>): St
                 ?.let { "Q${it.id} · ${it.name}" } ?: ""
             rows.add(listOf(
                 room.name,
+                "Внутри комнаты",
                 cable.groupName,
                 from?.type ?: "Точка не найдена",
                 to?.type ?: "Точка не найдена",
@@ -1691,6 +1692,25 @@ private fun cableJournalCsv(apartment: ApartmentPlan, devices: List<Device>): St
             ))
         }
     }
+    apartment.interRoomCables.forEach { cable ->
+        val fromRoom = apartment.rooms.firstOrNull { it.id == cable.fromRoomId }
+        val toRoom = apartment.rooms.firstOrNull { it.id == cable.toRoomId }
+        val from = fromRoom?.elements?.firstOrNull { it.id == cable.fromElementId }
+        val to = toRoom?.elements?.firstOrNull { it.id == cable.toElementId }
+        val apparatus = devices.firstOrNull { it.id == cable.deviceId }
+            ?.let { "Q${it.id} · ${it.name}" } ?: ""
+        rows.add(listOf(
+            "${fromRoom?.name ?: "Комната не найдена"} → ${toRoom?.name ?: "Комната не найдена"}",
+            cable.routeKind,
+            cable.groupName,
+            from?.type ?: "Точка не найдена",
+            to?.type ?: "Точка не найдена",
+            cable.cableType,
+            cable.crossSection,
+            apparatus,
+            cable.estimatedLength.formatMeters()
+        ))
+    }
     fun escapeCell(value: String): String = "\"" + value.replace("\"", "\"\"") + "\""
     return "\uFEFF" + rows.joinToString("\r\n") { row ->
         row.joinToString(";") { escapeCell(it) }
@@ -1698,20 +1718,80 @@ private fun cableJournalCsv(apartment: ApartmentPlan, devices: List<Device>): St
 }
 
 
+
+@Composable
+private fun CableChoice(
+    label: String,
+    selectedValue: String,
+    options: List<Pair<Long, String>>,
+    onSelect: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(label, style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Box(Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = { expanded = true },
+                enabled = options.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(selectedValue.ifBlank { "Выбрать" }, maxLines = 1)
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                options.forEach { option ->
+                    DropdownMenuItem(
+                        text = { Text(option.second) },
+                        onClick = {
+                            onSelect(option.first)
+                            expanded = false
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun SchemePage(
     modifier: Modifier,
     devices: List<Device>,
     apartment: ApartmentPlan,
-    onExportCableJournal: () -> Unit
+    onExportCableJournal: () -> Unit,
+    nextCableId: () -> Long
 ) {
+    var fromRoomId by remember(apartment.rooms) {
+        mutableLongStateOf(apartment.rooms.firstOrNull()?.id ?: -1L)
+    }
+    val fromRoom = apartment.rooms.firstOrNull { it.id == fromRoomId }
+    var toRoomId by remember(apartment.rooms, fromRoomId) {
+        mutableLongStateOf(apartment.rooms.firstOrNull { it.id != fromRoomId }?.id ?: -1L)
+    }
+    val toRoom = apartment.rooms.firstOrNull { it.id == toRoomId }
+    var fromElementId by remember(fromRoom?.id, fromRoom?.elements) {
+        mutableLongStateOf(fromRoom?.elements?.firstOrNull()?.id ?: -1L)
+    }
+    var toElementId by remember(toRoom?.id, toRoom?.elements) {
+        mutableLongStateOf(toRoom?.elements?.firstOrNull()?.id ?: -1L)
+    }
+    var interGroupName by remember { mutableStateOf("Межкомнатная линия 1") }
+    var interLengthText by remember { mutableStateOf("") }
+    var interCableType by remember { mutableStateOf("ВВГнг(А)-LS") }
+    var interCrossSection by remember { mutableStateOf("3×2.5 мм²") }
+    var interRouteKind by remember { mutableStateOf("Межкомнатная трасса") }
+    var menuInterCableId by remember { mutableStateOf<Long?>(null) }
     val cableRows = apartment.rooms.flatMap { room -> room.cables.map { room to it } }
     fun rowLength(room: RoomPlan, cable: PlanCable): Float {
         val from = room.elements.firstOrNull { it.id == cable.fromElementId }
         val to = room.elements.firstOrNull { it.id == cable.toElementId }
         return if (from != null && to != null) cableRouteLength(room, cable, from, to) else 0f
     }
-    val totalCableLength = cableRows.sumOf { (room, cable) -> rowLength(room, cable).toDouble() }
+    val localCableLength = cableRows.sumOf { (room, cable) -> rowLength(room, cable).toDouble() }
+    val interRoomCableLength = apartment.interRoomCables.sumOf { it.estimatedLength.toDouble() }
+    val totalCableLength = localCableLength + interRoomCableLength
+    val totalCableCount = cableRows.size + apartment.interRoomCables.size
 
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -1735,14 +1815,197 @@ private fun SchemePage(
             }
         }
 
+
+        Divider()
+        Text("СОЕДИНЕНИЯ МЕЖДУ КОМНАТАМИ И СТОЯКИ",
+            color = MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.labelLarge)
+        Text("Выбери точки в разных комнатах и укажи длину трассы вручную по замеру или проекту.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CableChoice(
+                label = "Откуда · комната",
+                selectedValue = fromRoom?.name ?: "Нет комнаты",
+                options = apartment.rooms.map { it.id to it.name },
+                onSelect = { fromRoomId = it },
+                modifier = Modifier.weight(1f)
+            )
+            CableChoice(
+                label = "Куда · комната",
+                selectedValue = toRoom?.name ?: "Выбрать комнату",
+                options = apartment.rooms.filter { it.id != fromRoomId }.map { it.id to it.name },
+                onSelect = { toRoomId = it },
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CableChoice(
+                label = "Начальная точка",
+                selectedValue = fromRoom?.elements?.firstOrNull { it.id == fromElementId }?.type ?: "Нет точек",
+                options = fromRoom?.elements?.mapIndexed { index, element ->
+                    element.id to "${index + 1}. ${element.type}"
+                }.orEmpty(),
+                onSelect = { fromElementId = it },
+                modifier = Modifier.weight(1f)
+            )
+            CableChoice(
+                label = "Конечная точка",
+                selectedValue = toRoom?.elements?.firstOrNull { it.id == toElementId }?.type ?: "Нет точек",
+                options = toRoom?.elements?.mapIndexed { index, element ->
+                    element.id to "${index + 1}. ${element.type}"
+                }.orEmpty(),
+                onSelect = { toElementId = it },
+                modifier = Modifier.weight(1f)
+            )
+        }
+        OutlinedTextField(
+            value = interGroupName,
+            onValueChange = { interGroupName = it.take(50) },
+            label = { Text("Название линии / группы") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = interLengthText,
+                onValueChange = { interLengthText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } },
+                label = { Text("Длина трассы, м") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = interCrossSection,
+                onValueChange = { interCrossSection = it.take(24) },
+                label = { Text("Сечение") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        OutlinedTextField(
+            value = interCableType,
+            onValueChange = { interCableType = it.take(40) },
+            label = { Text("Тип / марка кабеля") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = interRouteKind == "Межкомнатная трасса",
+                onClick = { interRouteKind = "Межкомнатная трасса" },
+                label = { Text("Межкомнатная") }
+            )
+            FilterChip(
+                selected = interRouteKind == "Стояк / вертикальный участок",
+                onClick = { interRouteKind = "Стояк / вертикальный участок" },
+                label = { Text("Стояк / вертикаль") }
+            )
+        }
+        val enteredLength = interLengthText.replace(',', '.').toFloatOrNull()
+        val selectedFrom = fromRoom?.elements?.firstOrNull { it.id == fromElementId }
+        val selectedTo = toRoom?.elements?.firstOrNull { it.id == toElementId }
+        val canAddInterRoomCable = fromRoom != null && toRoom != null &&
+            fromRoom.id != toRoom.id && selectedFrom != null && selectedTo != null &&
+            enteredLength != null && enteredLength.isFinite() && enteredLength > 0f &&
+            enteredLength <= 10000f && interGroupName.isNotBlank() &&
+            interCableType.isNotBlank() && interCrossSection.isNotBlank()
+        Button(
+            onClick = {
+                val length = enteredLength ?: 0f
+                onChange(apartment.copy(interRoomCables = apartment.interRoomCables + ApartmentCable(
+                    id = nextCableId(),
+                    fromRoomId = fromRoom!!.id,
+                    fromElementId = selectedFrom!!.id,
+                    toRoomId = toRoom!!.id,
+                    toElementId = selectedTo!!.id,
+                    groupName = interGroupName.trim(),
+                    estimatedLength = length,
+                    routeKind = interRouteKind,
+                    cableType = interCableType.trim(),
+                    crossSection = interCrossSection.trim()
+                )))
+                interGroupName = "Межкомнатная линия ${apartment.interRoomCables.size + 2}"
+                interLengthText = ""
+            },
+            enabled = canAddInterRoomCable,
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("+ Добавить межкомнатное соединение") }
+        if (apartment.rooms.size < 2) {
+            Text("Сначала создай минимум две комнаты на вкладке «План».",
+                style = MaterialTheme.typography.bodySmall)
+        } else if (fromRoom?.elements.isNullOrEmpty() || toRoom?.elements.isNullOrEmpty()) {
+            Text("Добавь электрические точки в обе выбранные комнаты.",
+                style = MaterialTheme.typography.bodySmall)
+        }
+        apartment.interRoomCables.forEach { cable ->
+            val startRoom = apartment.rooms.firstOrNull { it.id == cable.fromRoomId }
+            val endRoom = apartment.rooms.firstOrNull { it.id == cable.toRoomId }
+            val startPoint = startRoom?.elements?.firstOrNull { it.id == cable.fromElementId }
+            val endPoint = endRoom?.elements?.firstOrNull { it.id == cable.toElementId }
+            val linkedDevice = devices.firstOrNull { it.id == cable.deviceId }
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(cable.groupName, fontWeight = FontWeight.SemiBold)
+                    Text("${startRoom?.name ?: "Комната?"} · ${startPoint?.type ?: "Точка?"} → ${endRoom?.name ?: "Комната?"} · ${endPoint?.type ?: "Точка?"}",
+                        style = MaterialTheme.typography.bodySmall)
+                    Text("${cable.routeKind} · ${cable.estimatedLength.formatMeters()} м (введено вручную)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary)
+                    Text("${cable.cableType} · ${cable.crossSection}",
+                        style = MaterialTheme.typography.labelMedium)
+                    Text("Аппарат: ${linkedDevice?.let { "Q${it.id} · ${it.name}" } ?: "не назначен"}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box {
+                            TextButton(onClick = { menuInterCableId = cable.id }) {
+                                Text(if (linkedDevice == null) "Назначить аппарат" else "Изменить аппарат")
+                            }
+                            DropdownMenu(
+                                expanded = menuInterCableId == cable.id,
+                                onDismissRequest = { menuInterCableId = null }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Не назначен") },
+                                    onClick = {
+                                        onChange(apartment.copy(interRoomCables = apartment.interRoomCables.map {
+                                            if (it.id == cable.id) it.copy(deviceId = null) else it
+                                        }))
+                                        menuInterCableId = null
+                                    }
+                                )
+                                devices.forEach { device ->
+                                    DropdownMenuItem(
+                                        text = { Text("Q${device.id} · ${device.name}") },
+                                        onClick = {
+                                            onChange(apartment.copy(interRoomCables = apartment.interRoomCables.map {
+                                                if (it.id == cable.id) it.copy(deviceId = device.id) else it
+                                            }))
+                                            menuInterCableId = null
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = {
+                            onChange(apartment.copy(interRoomCables = apartment.interRoomCables.filterNot {
+                                it.id == cable.id
+                            }))
+                        }) { Text("Удалить") }
+                    }
+                }
+            }
+        }
+
         Divider()
         Text("КАБЕЛЬНЫЙ ЖУРНАЛ ПО КВАРТИРЕ", color = MaterialTheme.colorScheme.primary,
             style = MaterialTheme.typography.labelLarge)
-        Text("Линий: ${cableRows.size} · Ориентировочная длина: ${totalCableLength.toFloat().formatMeters()} м",
+        Text("Линий: ${totalCableCount} · Указанная / расчётная длина: ${totalCableLength.toFloat().formatMeters()} м",
             style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Button(
             onClick = onExportCableJournal,
-            enabled = cableRows.isNotEmpty(),
+            enabled = totalCableCount > 0,
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("Экспорт кабельного журнала в CSV")
@@ -1751,8 +2014,8 @@ private fun SchemePage(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
 
-        if (cableRows.isEmpty()) {
-            Text("Кабельных линий пока нет. Добавь их на вкладке «План» — здесь появится общий журнал.",
+        if (cableRows.isEmpty() && apartment.interRoomCables.isEmpty()) {
+            Text("Кабельных линий пока нет. Добавь их на вкладке «План» или создай межкомнатное соединение выше.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
@@ -1787,9 +2050,47 @@ private fun SchemePage(
                     Text("$description — ${entries.size} линий · ${groupLength.toFloat().formatMeters()} м",
                         style = MaterialTheme.typography.bodyMedium)
                 }
+
+            if (apartment.interRoomCables.isNotEmpty()) {
+                Text("МЕЖКОМНАТНЫЕ СОЕДИНЕНИЯ · ${apartment.interRoomCables.size}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary)
+                apartment.interRoomCables.forEach { cable ->
+                    val startRoom = apartment.rooms.firstOrNull { it.id == cable.fromRoomId }
+                    val endRoom = apartment.rooms.firstOrNull { it.id == cable.toRoomId }
+                    val startPoint = startRoom?.elements?.firstOrNull { it.id == cable.fromElementId }
+                    val endPoint = endRoom?.elements?.firstOrNull { it.id == cable.toElementId }
+                    val linkedDevice = devices.firstOrNull { it.id == cable.deviceId }
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(cable.groupName, fontWeight = FontWeight.SemiBold)
+                            Text("${startRoom?.name ?: "Комната?"} · ${startPoint?.type ?: "Точка?"} → ${endRoom?.name ?: "Комната?"} · ${endPoint?.type ?: "Точка?"}",
+                                style = MaterialTheme.typography.bodySmall)
+                            Text("${cable.routeKind} · ${cable.estimatedLength.formatMeters()} м · длина задана вручную",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary)
+                            Text("${cable.cableType} · ${cable.crossSection}",
+                                style = MaterialTheme.typography.labelMedium)
+                            Text("Аппарат: ${linkedDevice?.let { "Q${it.id} · ${it.name}" } ?: "не назначен"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                Text("Межкомнатные линии по типу и сечению",
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.labelLarge)
+                apartment.interRoomCables.groupBy { "${it.cableType} · ${it.crossSection}" }
+                    .toSortedMap()
+                    .forEach { (description, entries) ->
+                        val groupLength = entries.sumOf { it.estimatedLength.toDouble() }
+                        Text("$description — ${entries.size} линий · ${groupLength.toFloat().formatMeters()} м",
+                            style = MaterialTheme.typography.bodyMedium)
+                    }
+            }
         }
 
-        Text("Это ведомости проекта, а не проверенная однолинейная схема. Длина — оценка по нарисованным маршрутам внутри комнат; не учитываются вертикальные участки, запас, обход препятствий и реальные условия прокладки. Сечение и марка не проверяются на допустимый ток, падение напряжения или защиту. Перед покупкой и монтажом требуется инженерная проверка.",
+        Text("Это ведомости проекта, а не проверенная однолинейная схема. Внутри комнат длина считается по нарисованному пути; межкомнатные трассы и стояки имеют вручную заданную длину и не рисуются на общем плане. Не учитываются запас и реальные условия прокладки. Сечение и марка не проверяются на допустимый ток, падение напряжения или защиту. Перед покупкой и монтажом требуется инженерная проверка.",
             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
     }
 }
