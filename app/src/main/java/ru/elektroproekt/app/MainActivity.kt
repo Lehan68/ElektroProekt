@@ -43,6 +43,7 @@ private const val KEY_ROOM_PLAN = "room_plan"
 private const val KEY_BUS_N = "bus_n"
 private const val KEY_BUS_PE = "bus_pe"
 private const val KEY_BUS_PEN = "bus_pen"
+private const val KEY_PANEL_CONNECTIONS = "panel_connections"
 
 private enum class Page(val label: String, val icon: String) {
     BOARD("Щит", "▦"), PLAN("План", "⌂"), SCHEME("Схема", "≡"), AI("AI", "✦")
@@ -127,10 +128,26 @@ private data class BusConfiguration(
     val showPen: Boolean = false
 )
 
+private data class PanelConnection(
+    val id: Long,
+    val fromDeviceId: Long,
+    val fromSide: String = "Низ",
+    val fromTerminal: Int = 1,
+    val toKind: String = "Шина",
+    val toDeviceId: Long = 0L,
+    val toSide: String = "Верх",
+    val toTerminal: Int = 1,
+    val busbar: String = "N",
+    val conductor: String = "L",
+    val crossSection: String = "2.5 мм²",
+    val label: String = ""
+)
+
 private data class ImportedProject(
     val devices: List<Device>,
     val apartment: ApartmentPlan,
-    val busConfiguration: BusConfiguration = BusConfiguration()
+    val busConfiguration: BusConfiguration = BusConfiguration(),
+    val panelConnections: List<PanelConnection> = emptyList()
 )
 
 private data class RoomRect(
@@ -421,10 +438,137 @@ private fun saveBusConfiguration(context: Context, configuration: BusConfigurati
         .apply()
 }
 
+private fun panelConnectionToJson(connection: PanelConnection) = JSONObject().apply {
+    put("id", connection.id)
+    put("fromDeviceId", connection.fromDeviceId)
+    put("fromSide", connection.fromSide)
+    put("fromTerminal", connection.fromTerminal)
+    put("toKind", connection.toKind)
+    put("toDeviceId", connection.toDeviceId)
+    put("toSide", connection.toSide)
+    put("toTerminal", connection.toTerminal)
+    put("busbar", connection.busbar)
+    put("conductor", connection.conductor)
+    put("crossSection", connection.crossSection)
+    put("label", connection.label)
+}
+
+private fun parsePanelConnections(array: JSONArray?): List<PanelConnection> {
+    if (array == null) return emptyList()
+    return buildList {
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val toKind = item.optString("toKind", "Шина")
+            add(PanelConnection(
+                id = item.optLong("id", i.toLong() + 1).coerceAtLeast(1L),
+                fromDeviceId = item.optLong("fromDeviceId", -1L),
+                fromSide = item.optString("fromSide", "Низ").let {
+                    if (it == "Верх") "Верх" else "Низ"
+                },
+                fromTerminal = item.optInt("fromTerminal", 1).coerceIn(1, 4),
+                toKind = if (toKind == "Аппарат") "Аппарат" else "Шина",
+                toDeviceId = item.optLong("toDeviceId", 0L),
+                toSide = item.optString("toSide", "Верх").let {
+                    if (it == "Низ") "Низ" else "Верх"
+                },
+                toTerminal = item.optInt("toTerminal", 1).coerceIn(1, 4),
+                busbar = item.optString("busbar", "N"),
+                conductor = item.optString("conductor", "L"),
+                crossSection = item.optString("crossSection", "2.5 мм²"),
+                label = item.optString("label", "")
+            ))
+        }
+    }
+}
+
+private fun loadPanelConnections(context: Context): List<PanelConnection> {
+    val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .getString(KEY_PANEL_CONNECTIONS, null) ?: return emptyList()
+    return runCatching { parsePanelConnections(JSONArray(raw)) }.getOrElse { emptyList() }
+}
+
+private fun savePanelConnections(context: Context, connections: List<PanelConnection>) {
+    val array = JSONArray()
+    connections.forEach { array.put(panelConnectionToJson(it)) }
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .edit().putString(KEY_PANEL_CONNECTIONS, array.toString()).apply()
+}
+
+private fun conductorColorKey(conductor: String): Long = when (conductor.uppercase()) {
+    "L" -> 0xFF8A4F32
+    "N" -> 0xFF4F9ED8
+    "PE" -> 0xFFB7C94A
+    "PEN" -> 0xFFC9A85B
+    else -> 0xFFB0B8BE
+}
+
+private fun endpointKey(deviceId: Long, side: String, terminal: Int): String =
+    "${deviceId}:${side}:${terminal}"
+
+private fun panelConnectionWarnings(
+    devices: List<Device>,
+    busConfiguration: BusConfiguration,
+    connections: List<PanelConnection>
+): List<String> {
+    val warnings = mutableListOf<String>()
+    val terminalUse = mutableMapOf<String, Int>()
+    connections.forEach { connection ->
+        val from = devices.firstOrNull { it.id == connection.fromDeviceId }
+        if (from == null) {
+            warnings += "Соединение #${connection.id}: не найден исходный аппарат."
+        } else if (connection.fromTerminal !in 1..terminalCountFor(from)) {
+            warnings += "Соединение #${connection.id}: исходная клемма выходит за число полюсов Q${from.id}."
+        } else {
+            val key = endpointKey(from.id, connection.fromSide, connection.fromTerminal)
+            terminalUse[key] = (terminalUse[key] ?: 0) + 1
+        }
+        if (connection.toKind == "Аппарат") {
+            val to = devices.firstOrNull { it.id == connection.toDeviceId }
+            if (to == null) {
+                warnings += "Соединение #${connection.id}: не найден конечный аппарат."
+            } else if (connection.toTerminal !in 1..terminalCountFor(to)) {
+                warnings += "Соединение #${connection.id}: конечная клемма выходит за число полюсов Q${to.id}."
+            } else {
+                val key = endpointKey(to.id, connection.toSide, connection.toTerminal)
+                terminalUse[key] = (terminalUse[key] ?: 0) + 1
+            }
+        } else {
+            val enabled = when (connection.busbar) {
+                "N" -> busConfiguration.showN
+                "PE" -> busConfiguration.showPe
+                "PEN" -> busConfiguration.showPen
+                else -> false
+            }
+            if (!enabled) warnings += "Соединение #${connection.id}: шина ${connection.busbar} не включена в конфигурации."
+            if (connection.conductor != connection.busbar) {
+                warnings += "Соединение #${connection.id}: проводник ${connection.conductor} не совпадает с шиной ${connection.busbar}."
+            }
+        }
+        if (connection.toKind == "Аппарат" &&
+            connection.fromDeviceId == connection.toDeviceId &&
+            connection.fromSide == connection.toSide &&
+            connection.fromTerminal == connection.toTerminal
+        ) warnings += "Соединение #${connection.id}: клемма соединена сама с собой."
+    }
+    terminalUse.filterValues { it > 1 }.forEach { (key, count) ->
+        warnings += "Клемма $key задействована в $count соединениях. Проверь допустимое число проводников на клемме."
+    }
+    val duplicates = connections.groupBy {
+        val a = endpointKey(it.fromDeviceId, it.fromSide, it.fromTerminal)
+        val b = if (it.toKind == "Аппарат")
+            endpointKey(it.toDeviceId, it.toSide, it.toTerminal) else "BUS:${it.busbar}"
+        listOf(a, b).sorted().joinToString("|") + "|${it.conductor}"
+    }.filterValues { it.size > 1 }
+    if (duplicates.isNotEmpty()) warnings += "Есть повторяющиеся связи между одинаковыми клеммами."
+    return warnings.distinct()
+}
+
+
 private fun exportProjectJson(
     devices: List<Device>,
     apartment: ApartmentPlan,
-    busConfiguration: BusConfiguration
+    busConfiguration: BusConfiguration,
+    panelConnections: List<PanelConnection>
 ): String {
     val items = JSONArray()
     devices.forEach { items.put(deviceToJson(it)) }
@@ -437,6 +581,9 @@ private fun exportProjectJson(
             put("showN", busConfiguration.showN)
             put("showPe", busConfiguration.showPe)
             put("showPen", busConfiguration.showPen)
+        })
+        put("panelConnections", JSONArray().apply {
+            panelConnections.forEach { put(panelConnectionToJson(it)) }
         })
     }.toString(2)
 }
@@ -455,7 +602,12 @@ private fun importProjectJson(raw: String): ImportedProject? = runCatching {
         showPe = busObject?.optBoolean("showPe", false) ?: false,
         showPen = busObject?.optBoolean("showPen", false) ?: false
     )
-    ImportedProject(devices, parseApartment(apartmentObject), busConfiguration)
+    ImportedProject(
+        devices = devices,
+        apartment = parseApartment(apartmentObject),
+        busConfiguration = busConfiguration,
+        panelConnections = parsePanelConnections(root.optJSONArray("panelConnections"))
+    )
 }.getOrNull()
 
 private data class CatalogTemplate(
@@ -528,6 +680,10 @@ private fun ElectroApp() {
     }
     var apartmentPlan by remember(context) { mutableStateOf(loadApartmentPlan(context)) }
     var busConfiguration by remember(context) { mutableStateOf(loadBusConfiguration(context)) }
+    var panelConnections by remember(context) { mutableStateOf(loadPanelConnections(context)) }
+    var nextPanelConnectionId by remember(context) {
+        mutableLongStateOf((loadPanelConnections(context).maxOfOrNull { it.id } ?: 0L) + 1L)
+    }
     var nextPlanElementId by remember {
         mutableLongStateOf(((apartmentPlan.rooms.flatMap { room ->
             room.elements.map { it.id } + room.cables.map { it.id }
@@ -544,13 +700,16 @@ private fun ElectroApp() {
     LaunchedEffect(devices.toList()) { saveDevices(context, devices.toList()) }
     LaunchedEffect(apartmentPlan) { saveApartmentPlan(context, apartmentPlan) }
     LaunchedEffect(busConfiguration) { saveBusConfiguration(context, busConfiguration) }
+    LaunchedEffect(panelConnections) { savePanelConnections(context, panelConnections) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         if (uri != null) {
             runCatching {
-                val json = exportProjectJson(devices.toList(), apartmentPlan, busConfiguration)
+                val json = exportProjectJson(
+                    devices.toList(), apartmentPlan, busConfiguration, panelConnections
+                )
                 context.contentResolver.openOutputStream(uri)?.use { stream ->
                     stream.write(json.toByteArray(Charsets.UTF_8))
                 } ?: error("Не удалось открыть файл для записи")
@@ -578,6 +737,8 @@ private fun ElectroApp() {
                 devices.addAll(imported.devices)
                 apartmentPlan = imported.apartment
                 busConfiguration = imported.busConfiguration
+                panelConnections = imported.panelConnections
+                nextPanelConnectionId = (panelConnections.maxOfOrNull { it.id } ?: 0L) + 1L
                 nextId = (devices.maxOfOrNull { it.id } ?: 0L) + 1L
                 nextRoomId = (apartmentPlan.rooms.maxOfOrNull { it.id } ?: 0L) + 1L
                 nextPlanElementId = ((apartmentPlan.rooms.flatMap { room ->
@@ -620,7 +781,7 @@ private fun ElectroApp() {
                 TopAppBar(title = {
                     Column {
                         Text("ЭлектроПроект", fontWeight = FontWeight.Bold)
-                        Text("Проектирование электрики · v1.5",
+                        Text("Проектирование электрики · v1.6",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -671,7 +832,10 @@ private fun ElectroApp() {
                     onEdit = { editorId = it.id; message = "" },
                     onDelete = {
                         devices.removeAll { d -> d.id == it.id }
-                        message = "Аппарат удалён"
+                        panelConnections = panelConnections.filterNot {
+                            it.fromDeviceId == it.id || it.toDeviceId == it.id
+                        }
+                        message = "Аппарат удалён; связанные проводники удалены"
                     },
                     onMove = { id, row, start ->
                         val ok = move(id, row, start)
@@ -681,7 +845,10 @@ private fun ElectroApp() {
                     },
                     message = message,
                     busConfiguration = busConfiguration,
-                    onBusConfigurationChange = { busConfiguration = it }
+                    onBusConfigurationChange = { busConfiguration = it },
+                    panelConnections = panelConnections,
+                    onPanelConnectionsChange = { panelConnections = it },
+                    nextPanelConnectionId = { nextPanelConnectionId++ }
                 )
                 Page.PLAN -> PlanPage(
                     Modifier.padding(padding),
@@ -754,7 +921,10 @@ private fun BoardPage(
     onMove: (Long, Int, Int) -> Boolean,
     message: String,
     busConfiguration: BusConfiguration,
-    onBusConfigurationChange: (BusConfiguration) -> Unit
+    onBusConfigurationChange: (BusConfiguration) -> Unit,
+    panelConnections: List<PanelConnection>,
+    onPanelConnectionsChange: (List<PanelConnection>) -> Unit,
+    nextPanelConnectionId: () -> Long
 ) {
     var catalogOpen by remember { mutableStateOf(false) }
     val occupied = devices.sumOf { it.modules }
@@ -778,7 +948,8 @@ private fun BoardPage(
         Panel3DPreview(
             devices = devices.toList(),
             busConfiguration = busConfiguration,
-            onBusConfigurationChange = onBusConfigurationChange
+            onBusConfigurationChange = onBusConfigurationChange,
+            connections = panelConnections
         )
         if (message.isNotBlank()) {
             Text(message, color = if (message.contains("занято") ||
