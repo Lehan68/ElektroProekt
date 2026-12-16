@@ -1003,7 +1003,8 @@ private fun buildProjectReportPdf(
                 append(if (device.catalogVerified) "; данные по каталогу" else "; ручной ввод / шаблон")
             }
             val dimensions = if (device.widthMm > 0f && device.heightMm > 0f && device.depthMm > 0f) {
-                device.heightMm.toString() + "×" + device.depthMm + "×" + device.widthMm + " мм"
+                device.heightMm.toString() + "×" + device.depthMm + "×" + device.widthMm + " мм" +
+                    if (device.dimensionNote.isNotBlank()) " · " + device.dimensionNote else ""
             } else {
                 "не указаны"
             }
@@ -1022,7 +1023,7 @@ private fun buildProjectReportPdf(
             "Ведомость аппаратов",
             listOf("Поз.", "Наименование", "Тип", "Модель / артикул", "Параметры", "Габариты В×Г×Ш", "Положение"),
             deviceRows,
-            listOf(24f, 76f, 38f, 110f, 100f, 80f, 100f)
+            listOf(24f, 76f, 38f, 110f, 100f, 80f, 95f)
         )
 
         val roomNames = apartment.rooms.associateBy { it.id }
@@ -1974,6 +1975,14 @@ private fun BoardPage(
                     if (d.widthMm > 0f && d.heightMm > 0f && d.depthMm > 0f) {
                         Text("Габариты В×Г×Ш: ${d.heightMm}×${d.depthMm}×${d.widthMm} мм",
                             style = MaterialTheme.typography.labelSmall)
+                        if (d.dimensionNote.isNotBlank()) {
+                            Text(d.dimensionNote, style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    if (d.catalogVerified && d.sourceName.isNotBlank()) {
+                        Text("Источник: ${d.sourceName}", style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (d.catalogVerified) {
                         Text("Данные из каталога производителя",
