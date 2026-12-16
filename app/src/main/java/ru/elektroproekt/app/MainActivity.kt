@@ -35,6 +35,7 @@ private const val ROWS = 2
 private const val MODULES_PER_ROW = 12
 private const val PREFS = "electro_project"
 private const val KEY_DEVICES = "devices"
+private const val KEY_ROOM_PLAN = "room_plan"
 
 private enum class Page(val label: String, val icon: String) {
     BOARD("Щит", "▦"), PLAN("План", "⌂"), SCHEME("Схема", "≡"), AI("AI", "✦")
@@ -58,7 +59,92 @@ private data class Device(
     val start: Int
 )
 
-private data class PlanSymbol(val x: Float, val y: Float, val type: String)
+private data class PlanElement(
+    val id: Long,
+    val x: Float,
+    val y: Float,
+    val type: String,
+    val wall: String = ""
+)
+
+private data class RoomPlan(
+    val width: Float = 4.2f,
+    val height: Float = 3.6f,
+    val elements: List<PlanElement> = emptyList()
+)
+
+private data class RoomRect(
+    val left: Float,
+    val top: Float,
+    val width: Float,
+    val height: Float
+)
+
+private fun calculateRoomRect(
+    viewWidth: Float,
+    viewHeight: Float,
+    roomWidth: Float,
+    roomHeight: Float
+): RoomRect {
+    val padding = 34f
+    val availableWidth = (viewWidth - padding * 2).coerceAtLeast(1f)
+    val availableHeight = (viewHeight - padding * 2).coerceAtLeast(1f)
+    val scale = minOf(availableWidth / roomWidth.coerceAtLeast(0.1f),
+        availableHeight / roomHeight.coerceAtLeast(0.1f))
+    val drawWidth = roomWidth * scale
+    val drawHeight = roomHeight * scale
+    return RoomRect(
+        left = (viewWidth - drawWidth) / 2f,
+        top = (viewHeight - drawHeight) / 2f,
+        width = drawWidth,
+        height = drawHeight
+    )
+}
+
+private fun loadRoomPlan(context: Context): RoomPlan {
+    val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .getString(KEY_ROOM_PLAN, null) ?: return RoomPlan()
+    return runCatching {
+        val root = JSONObject(raw)
+        val elements = root.optJSONArray("elements") ?: JSONArray()
+        RoomPlan(
+            width = root.optDouble("width", 4.2).toFloat().coerceIn(1f, 30f),
+            height = root.optDouble("height", 3.6).toFloat().coerceIn(1f, 30f),
+            elements = buildList {
+                for (i in 0 until elements.length()) {
+                    val item = elements.getJSONObject(i)
+                    add(PlanElement(
+                        id = item.optLong("id", i.toLong() + 1),
+                        x = item.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f),
+                        y = item.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f),
+                        type = item.optString("type", "Розетка"),
+                        wall = item.optString("wall", "")
+                    ))
+                }
+            }
+        )
+    }.getOrElse { RoomPlan() }
+}
+
+private fun saveRoomPlan(context: Context, plan: RoomPlan) {
+    val elements = JSONArray()
+    plan.elements.forEach { element ->
+        elements.put(JSONObject().apply {
+            put("id", element.id)
+            put("x", element.x)
+            put("y", element.y)
+            put("type", element.type)
+            put("wall", element.wall)
+        })
+    }
+    val root = JSONObject().apply {
+        put("width", plan.width)
+        put("height", plan.height)
+        put("elements", elements)
+    }
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .edit().putString(KEY_ROOM_PLAN, root.toString()).apply()
+}
 
 private data class CatalogTemplate(
     val name: String,
@@ -174,13 +260,17 @@ private fun ElectroApp() {
     val devices = remember(context) {
         mutableStateListOf<Device>().apply { addAll(loadDevices(context)) }
     }
-    val planSymbols = remember { mutableStateListOf<PlanSymbol>() }
+    var roomPlan by remember(context) { mutableStateOf(loadRoomPlan(context)) }
+    var nextPlanId by remember {
+        mutableLongStateOf((roomPlan.elements.maxOfOrNull { it.id } ?: 0L) + 1L)
+    }
     var nextId by remember { mutableLongStateOf((devices.maxOfOrNull { it.id } ?: 0L) + 1L) }
     var page by remember { mutableStateOf(Page.BOARD) }
     var editorId by remember { mutableStateOf<Long?>(null) }
     var message by remember { mutableStateOf("") }
 
     LaunchedEffect(devices.toList()) { saveDevices(context, devices.toList()) }
+    LaunchedEffect(roomPlan) { saveRoomPlan(context, roomPlan) }
 
     fun move(id: Long, row: Int, start: Int): Boolean {
         val index = devices.indexOfFirst { it.id == id }
@@ -258,7 +348,12 @@ private fun ElectroApp() {
                     },
                     message = message
                 )
-                Page.PLAN -> PlanPage(Modifier.padding(padding), planSymbols)
+                Page.PLAN -> PlanPage(
+                    Modifier.padding(padding),
+                    plan = roomPlan,
+                    onChange = { roomPlan = it },
+                    nextElementId = { nextPlanId++ }
+                )
                 Page.SCHEME -> SchemePage(Modifier.padding(padding), devices)
                 Page.AI -> AiPage(Modifier.padding(padding))
             }
@@ -632,49 +727,229 @@ private fun DeviceDialog(
 }
 
 @Composable
-private fun PlanPage(modifier: Modifier, points: SnapshotStateList<PlanSymbol>) {
+private fun PlanPage(
+    modifier: Modifier,
+    plan: RoomPlan,
+    onChange: (RoomPlan) -> Unit,
+    nextElementId: () -> Long
+) {
     var selected by remember { mutableStateOf("Розетка") }
-    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    var widthText by remember(plan.width) { mutableStateOf(plan.width.toString()) }
+    var heightText by remember(plan.height) { mutableStateOf(plan.height.toString()) }
+
+    Column(
+        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
         Text("ПЛАН КВАРТИРЫ · 2D", color = MaterialTheme.colorScheme.primary,
             style = MaterialTheme.typography.labelLarge)
-        Text("Выбери символ и нажми на поле, чтобы разместить его.")
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf("Розетка", "Выключатель", "Светильник").forEach { kind ->
-                FilterChip(selected == kind, { selected = kind }, label = { Text(kind) })
-            }
-        }
-        Canvas(Modifier.fillMaxWidth().height(340.dp).background(Color(0xFF202832),
-            RoundedCornerShape(8.dp)).pointerInput(selected) {
-            detectTapGestures { p ->
-                points.add(PlanSymbol((p.x / size.width).coerceIn(0.06f, 0.94f),
-                    (p.y / size.height).coerceIn(0.06f, 0.94f), selected))
-            }
-        }) {
-            val pad = 22f
-            drawRect(Color(0xFFB7C7D8), Offset(pad, pad),
-                Size(size.width - 2 * pad, size.height - 2 * pad),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(5f))
-            points.forEach { p ->
-                val color = when (p.type) {
-                    "Розетка" -> Color(0xFF55B8E8)
-                    "Выключатель" -> Color(0xFFFFC35B)
-                    else -> Color(0xFFFFE58A)
+        Text("Размеры комнаты задаются в метрах. Чертёж сохраняется на телефоне.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Размеры комнаты", style = MaterialTheme.typography.titleMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = widthText,
+                        onValueChange = { widthText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } },
+                        modifier = Modifier.weight(1f),
+                        label = { Text("Ширина, м") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = heightText,
+                        onValueChange = { heightText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } },
+                        modifier = Modifier.weight(1f),
+                        label = { Text("Длина, м") },
+                        singleLine = true
+                    )
                 }
-                drawCircle(color, 9f, Offset(size.width * p.x, size.height * p.y))
+                Button(
+                    onClick = {
+                        val w = widthText.replace(',', '.').toFloatOrNull()
+                        val h = heightText.replace(',', '.').toFloatOrNull()
+                        if (w != null && h != null && w in 1f..30f && h in 1f..30f) {
+                            onChange(plan.copy(width = w, height = h))
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Применить размеры") }
+                Text("Допустимый диапазон: от 1 до 30 метров.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        Text("Элементов на плане: ${points.size}")
-        points.forEachIndexed { index, p ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${index + 1}. ${p.type}", Modifier.weight(1f))
-                TextButton(onClick = { points.removeAt(index) }) { Text("Удалить") }
+
+        Text("Выбери элемент, затем нажми на чертёж. Дверь и окно привязываются к ближайшей стене.",
+            style = MaterialTheme.typography.bodySmall)
+        val tools = listOf("Розетка", "Выключатель", "Светильник", "Коробка", "Дверь", "Окно")
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                tools.take(3).forEach { kind ->
+                    FilterChip(
+                        selected = selected == kind,
+                        onClick = { selected = kind },
+                        label = { Text(kind) }
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                tools.drop(3).forEach { kind ->
+                    FilterChip(
+                        selected = selected == kind,
+                        onClick = { selected = kind },
+                        label = { Text(kind) }
+                    )
+                }
             }
         }
-        Text("Стены, двери, окна, точные размеры и кабельные трассы пока не добавлены.",
+
+        Canvas(
+            Modifier.fillMaxWidth()
+                .height(330.dp)
+                .background(Color(0xFF202832), RoundedCornerShape(8.dp))
+                .pointerInput(selected, plan.width, plan.height) {
+                    detectTapGestures { point ->
+                        val rect = calculateRoomRect(
+                            size.width, size.height, plan.width, plan.height
+                        )
+                        val x = ((point.x - rect.left) / rect.width).coerceIn(0f, 1f)
+                        val y = ((point.y - rect.top) / rect.height).coerceIn(0f, 1f)
+                        if (point.x in rect.left..(rect.left + rect.width) &&
+                            point.y in rect.top..(rect.top + rect.height)) {
+                            if (selected == "Дверь" || selected == "Окно") {
+                                val distances = listOf(
+                                    (y * plan.height) to "Север",
+                                    ((1f - y) * plan.height) to "Юг",
+                                    (x * plan.width) to "Запад",
+                                    ((1f - x) * plan.width) to "Восток"
+                                )
+                                val wall = distances.minBy { it.first }.second
+                                val element = when (wall) {
+                                    "Север" -> PlanElement(nextElementId(), x, 0f, selected, wall)
+                                    "Юг" -> PlanElement(nextElementId(), x, 1f, selected, wall)
+                                    "Запад" -> PlanElement(nextElementId(), 0f, y, selected, wall)
+                                    else -> PlanElement(nextElementId(), 1f, y, selected, wall)
+                                }
+                                onChange(plan.copy(elements = plan.elements + element))
+                            } else {
+                                onChange(plan.copy(elements = plan.elements +
+                                    PlanElement(nextElementId(), x, y, selected)))
+                            }
+                        }
+                    }
+                }
+        ) {
+            val rect = calculateRoomRect(size.width, size.height, plan.width, plan.height)
+            val roomColor = Color(0xFFE6EDF3)
+            val gridColor = Color(0xFF344553)
+            val stepX = rect.width / (plan.width / 0.5f).coerceAtLeast(1f)
+            val stepY = rect.height / (plan.height / 0.5f).coerceAtLeast(1f)
+            var gx = rect.left
+            while (gx <= rect.left + rect.width + 0.5f) {
+                drawLine(gridColor, Offset(gx, rect.top), Offset(gx, rect.top + rect.height), 1f)
+                gx += stepX
+            }
+            var gy = rect.top
+            while (gy <= rect.top + rect.height + 0.5f) {
+                drawLine(gridColor, Offset(rect.left, gy), Offset(rect.left + rect.width, gy), 1f)
+                gy += stepY
+            }
+            drawRect(
+                roomColor,
+                Offset(rect.left, rect.top),
+                Size(rect.width, rect.height),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(5f)
+            )
+
+            plan.elements.forEach { element ->
+                val px = rect.left + element.x * rect.width
+                val py = rect.top + element.y * rect.height
+                if (element.type == "Дверь" || element.type == "Окно") {
+                    val openingColor = if (element.type == "Дверь") Color(0xFFFFB74D)
+                        else Color(0xFF55C8E8)
+                    val half = 17f
+                    val gapColor = Color(0xFF202832)
+                    when (element.wall) {
+                        "Север", "Юг" -> {
+                            drawLine(gapColor, Offset(px - half, py), Offset(px + half, py), 9f)
+                            if (element.type == "Окно") {
+                                drawLine(openingColor, Offset(px - half, py - 3f),
+                                    Offset(px + half, py - 3f), 3f)
+                                drawLine(openingColor, Offset(px - half, py + 3f),
+                                    Offset(px + half, py + 3f), 3f)
+                            } else {
+                                val direction = if (element.wall == "Север") 1f else -1f
+                                drawLine(openingColor, Offset(px, py),
+                                    Offset(px, py + 30f * direction), 3f)
+                            }
+                        }
+                        else -> {
+                            drawLine(gapColor, Offset(px, py - half), Offset(px, py + half), 9f)
+                            if (element.type == "Окно") {
+                                drawLine(openingColor, Offset(px - 3f, py - half),
+                                    Offset(px - 3f, py + half), 3f)
+                                drawLine(openingColor, Offset(px + 3f, py - half),
+                                    Offset(px + 3f, py + half), 3f)
+                            } else {
+                                val direction = if (element.wall == "Запад") 1f else -1f
+                                drawLine(openingColor, Offset(px, py),
+                                    Offset(px + 30f * direction, py), 3f)
+                            }
+                        }
+                    }
+                } else {
+                    val color = when (element.type) {
+                        "Розетка" -> Color(0xFF55B8E8)
+                        "Выключатель" -> Color(0xFFFFC35B)
+                        "Светильник" -> Color(0xFFFFE58A)
+                        else -> Color(0xFF7ED6A5)
+                    }
+                    val radius = if (element.type == "Светильник") 10f else 8f
+                    drawCircle(color, radius, Offset(px, py))
+                    drawCircle(Color.White, radius, Offset(px, py),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(2f))
+                }
+            }
+        }
+
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Ширина: ${plan.width} м", style = MaterialTheme.typography.labelSmall)
+            Text("Длина: ${plan.height} м", style = MaterialTheme.typography.labelSmall)
+        }
+        Text("Элементы на плане: ${plan.elements.size}",
+            style = MaterialTheme.typography.titleMedium)
+        plan.elements.forEachIndexed { index, element ->
+            Card(Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    val location = if (element.wall.isNotBlank()) " · стена ${element.wall}"
+                        else " · ${(element.x * plan.width).formatMeters()} м, ${(element.y * plan.height).formatMeters()} м"
+                    Column(Modifier.weight(1f)) {
+                        Text(element.type, fontWeight = FontWeight.SemiBold)
+                        Text(location, style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    TextButton(onClick = {
+                        onChange(plan.copy(elements = plan.elements.filterNot { it.id == element.id }))
+                    }) { Text("Удалить") }
+                }
+            }
+        }
+        if (plan.elements.isEmpty()) {
+            Text("Нажми на чертёж, чтобы добавить первый элемент.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall)
+        }
+        Text("План и размеры сохраняются на телефоне. Кабельные трассы, толщины стен и точные размеры проёмов будут добавлены отдельным этапом. Чертёж пока не является рабочим проектом для монтажа.",
             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
     }
 }
+
+private fun Float.formatMeters(): String =
+    String.format(java.util.Locale.US, "%.2f", this)
+
 
 @Composable
 private fun SchemePage(modifier: Modifier, devices: List<Device>) {
