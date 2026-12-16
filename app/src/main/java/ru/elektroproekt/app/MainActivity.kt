@@ -2629,7 +2629,7 @@ private fun DeviceDialog(
                 val parsedWidth = widthMm.replace(',', '.').toFloatOrNull()?.coerceIn(0f, 500f) ?: 0f
                 val parsedHeight = heightMm.replace(',', '.').toFloatOrNull()?.coerceIn(0f, 500f) ?: 0f
                 val parsedDepth = depthMm.replace(',', '.').toFloatOrNull()?.coerceIn(0f, 500f) ?: 0f
-                val catalogueFieldsUnchanged = device?.catalogVerified == true &&
+                val catalogueFieldsUnchanged = device != null && device.catalogVerified &&
                     manufacturer == device.manufacturer &&
                     model == device.model &&
                     type == device.type &&
@@ -2640,10 +2640,15 @@ private fun DeviceDialog(
                     poles == device.poles &&
                     curve == device.curve &&
                     breaking == device.breaking &&
+                    diffType == device.diffType &&
+                    residual == device.residual &&
                     ratedVoltage == device.ratedVoltage &&
                     parsedWidth == device.widthMm &&
                     parsedHeight == device.heightMm &&
-                    parsedDepth == device.depthMm
+                    parsedDepth == device.depthMm &&
+                    dimensionNote == device.dimensionNote &&
+                    sourceName == device.sourceName &&
+                    sourceUrl == device.sourceUrl
                 onSave(Device(
                     id = device?.id ?: 0L,
                     name = name.ifBlank { "Аппарат" },
