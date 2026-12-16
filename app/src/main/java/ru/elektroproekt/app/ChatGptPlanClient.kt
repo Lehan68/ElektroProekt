@@ -88,6 +88,14 @@ object ChatGptPlanClient {
         return HISTORY_KEY + "_" + safeId.ifBlank { "default" }
     }
 
+    fun migrateLegacyHistoryToProject(context: Context, projectId: String) {
+        val prefs = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+        val key = historyStorageKey(projectId)
+        if (prefs.contains(key)) return
+        val legacy = prefs.getString(HISTORY_KEY, null) ?: return
+        prefs.edit().putString(key, legacy).remove(HISTORY_KEY).apply()
+    }
+
     fun loadHistory(context: Context, projectId: String): List<ChatGptTurn> {
         val prefs = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
         val key = historyStorageKey(projectId)
