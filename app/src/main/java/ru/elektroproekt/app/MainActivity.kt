@@ -91,9 +91,24 @@ private data class RoomPlan(
     val cables: List<PlanCable> = emptyList()
 )
 
+private data class ApartmentCable(
+    val id: Long,
+    val fromRoomId: Long,
+    val fromElementId: Long,
+    val toRoomId: Long,
+    val toElementId: Long,
+    val groupName: String,
+    val estimatedLength: Float,
+    val routeKind: String = "Межкомнатная трасса",
+    val deviceId: Long? = null,
+    val cableType: String = "ВВГнг(А)-LS",
+    val crossSection: String = "3×2.5 мм²"
+)
+
 private data class ApartmentPlan(
     val rooms: List<RoomPlan> = listOf(RoomPlan()),
-    val selectedRoomId: Long = 1L
+    val selectedRoomId: Long = 1L,
+    val interRoomCables: List<ApartmentCable> = emptyList()
 )
 
 private data class ImportedProject(
@@ -225,6 +240,24 @@ private fun apartmentToJson(apartment: ApartmentPlan) = JSONObject().apply {
     apartment.rooms.forEach { rooms.put(roomToJson(it)) }
     put("rooms", rooms)
     put("selectedRoomId", apartment.selectedRoomId)
+    val interRoomCables = JSONArray()
+    apartment.interRoomCables.forEach { cable ->
+        interRoomCables.put(JSONObject().apply {
+            put("id", cable.id)
+            put("fromRoomId", cable.fromRoomId)
+            put("fromElementId", cable.fromElementId)
+            put("toRoomId", cable.toRoomId)
+            put("toElementId", cable.toElementId)
+            put("groupName", cable.groupName)
+            put("estimatedLength", cable.estimatedLength)
+            put("routeKind", cable.routeKind)
+            if (cable.deviceId == null) put("deviceId", JSONObject.NULL)
+            else put("deviceId", cable.deviceId)
+            put("cableType", cable.cableType)
+            put("crossSection", cable.crossSection)
+        })
+    }
+    put("interRoomCables", interRoomCables)
 }
 
 private fun parseApartment(root: JSONObject): ApartmentPlan {
@@ -243,7 +276,42 @@ private fun parseApartment(root: JSONObject): ApartmentPlan {
 
     val requestedId = root.optLong("selectedRoomId", rooms.first().id)
     val selectedId = rooms.firstOrNull { it.id == requestedId }?.id ?: rooms.first().id
-    return ApartmentPlan(rooms = rooms, selectedRoomId = selectedId)
+    val linksArray = root.optJSONArray("interRoomCables") ?: JSONArray()
+    val interRoomCables = buildList {
+        for (i in 0 until linksArray.length()) {
+            val item = linksArray.optJSONObject(i) ?: continue
+            val fromRoomId = item.optLong("fromRoomId", -1L)
+            val toRoomId = item.optLong("toRoomId", -1L)
+            val fromElementId = item.optLong("fromElementId", -1L)
+            val toElementId = item.optLong("toElementId", -1L)
+            val fromRoom = rooms.firstOrNull { it.id == fromRoomId }
+            val toRoom = rooms.firstOrNull { it.id == toRoomId }
+            val length = item.optDouble("estimatedLength", -1.0).toFloat()
+            if (fromRoom == null || toRoom == null || fromRoomId == toRoomId ||
+                fromRoom.elements.none { it.id == fromElementId } ||
+                toRoom.elements.none { it.id == toElementId } ||
+                !length.isFinite() || length <= 0f) continue
+            add(ApartmentCable(
+                id = item.optLong("id", i.toLong() + 1).coerceAtLeast(1L),
+                fromRoomId = fromRoomId,
+                fromElementId = fromElementId,
+                toRoomId = toRoomId,
+                toElementId = toElementId,
+                groupName = item.optString("groupName", "Межкомнатная линия"),
+                estimatedLength = length.coerceAtMost(10000f),
+                routeKind = item.optString("routeKind", "Межкомнатная трасса"),
+                deviceId = if (item.has("deviceId") && !item.isNull("deviceId"))
+                    item.optLong("deviceId") else null,
+                cableType = item.optString("cableType", "ВВГнг(А)-LS"),
+                crossSection = item.optString("crossSection", "3×2.5 мм²")
+            ))
+        }
+    }
+    return ApartmentPlan(
+        rooms = rooms,
+        selectedRoomId = selectedId,
+        interRoomCables = interRoomCables
+    )
 }
 
 private fun loadApartmentPlan(context: Context): ApartmentPlan {
@@ -394,9 +462,9 @@ private fun ElectroApp() {
     }
     var apartmentPlan by remember(context) { mutableStateOf(loadApartmentPlan(context)) }
     var nextPlanElementId by remember {
-        mutableLongStateOf((apartmentPlan.rooms.flatMap { room ->
+        mutableLongStateOf(((apartmentPlan.rooms.flatMap { room ->
             room.elements.map { it.id } + room.cables.map { it.id }
-        }.maxOrNull() ?: 0L) + 1L)
+        } + apartmentPlan.interRoomCables.map { it.id }).maxOrNull() ?: 0L) + 1L)
     }
     var nextRoomId by remember {
         mutableLongStateOf((apartmentPlan.rooms.maxOfOrNull { it.id } ?: 0L) + 1L)
@@ -443,9 +511,9 @@ private fun ElectroApp() {
                 apartmentPlan = imported.apartment
                 nextId = (devices.maxOfOrNull { it.id } ?: 0L) + 1L
                 nextRoomId = (apartmentPlan.rooms.maxOfOrNull { it.id } ?: 0L) + 1L
-                nextPlanElementId = (apartmentPlan.rooms.flatMap { room ->
+                nextPlanElementId = ((apartmentPlan.rooms.flatMap { room ->
                     room.elements.map { it.id } + room.cables.map { it.id }
-                }.maxOrNull() ?: 0L) + 1L
+                } + apartmentPlan.interRoomCables.map { it.id }).maxOrNull() ?: 0L) + 1L
                 message = "Проект импортирован"
             }
         }
@@ -555,7 +623,11 @@ private fun ElectroApp() {
                     onImport = { importLauncher.launch(arrayOf("application/json", "text/json", "text/plain")) },
                     message = message
                 )
-                Page.SCHEME -> SchemePage(Modifier.padding(padding), devices, apartmentPlan, onExportCableJournal = { cableCsvLauncher.launch("ElektroProekt-cables.csv") })
+                Page.SCHEME -> SchemePage(
+                    Modifier.padding(padding), devices, apartmentPlan,
+                    onExportCableJournal = { cableCsvLauncher.launch("ElektroProekt-cables.csv") },
+                    nextCableId = { nextPlanElementId++ }
+                )
                 Page.AI -> AiPage(Modifier.padding(padding))
             }
         }
@@ -954,9 +1026,16 @@ private fun PlanPage(
     var menuCableId by remember { mutableStateOf<Long?>(null) }
 
     fun updateRoom(updated: RoomPlan) {
+        val validInterRoomCables = apartment.interRoomCables.filterNot { cable ->
+            (cable.fromRoomId == updated.id &&
+                updated.elements.none { it.id == cable.fromElementId }) ||
+                (cable.toRoomId == updated.id &&
+                    updated.elements.none { it.id == cable.toElementId })
+        }
         onChange(apartment.copy(
             rooms = apartment.rooms.map { if (it.id == updated.id) updated else it },
-            selectedRoomId = updated.id
+            selectedRoomId = updated.id,
+            interRoomCables = validInterRoomCables
         ))
     }
 
@@ -1031,7 +1110,10 @@ private fun PlanPage(
                                 val remaining = apartment.rooms.filterNot { it.id == plan.id }
                                 onChange(apartment.copy(
                                     rooms = remaining,
-                                    selectedRoomId = remaining.first().id
+                                    selectedRoomId = remaining.first().id,
+                                    interRoomCables = apartment.interRoomCables.filter {
+                                        it.fromRoomId != plan.id && it.toRoomId != plan.id
+                                    }
                                 ))
                             }
                         },
