@@ -40,6 +40,9 @@ private const val MODULES_PER_ROW = 12
 private const val PREFS = "electro_project"
 private const val KEY_DEVICES = "devices"
 private const val KEY_ROOM_PLAN = "room_plan"
+private const val KEY_BUS_N = "bus_n"
+private const val KEY_BUS_PE = "bus_pe"
+private const val KEY_BUS_PEN = "bus_pen"
 
 private enum class Page(val label: String, val icon: String) {
     BOARD("Щит", "▦"), PLAN("План", "⌂"), SCHEME("Схема", "≡"), AI("AI", "✦")
@@ -118,9 +121,16 @@ private data class ApartmentPlan(
     val interRoomCables: List<ApartmentCable> = emptyList()
 )
 
+private data class BusConfiguration(
+    val showN: Boolean = false,
+    val showPe: Boolean = false,
+    val showPen: Boolean = false
+)
+
 private data class ImportedProject(
     val devices: List<Device>,
-    val apartment: ApartmentPlan
+    val apartment: ApartmentPlan,
+    val busConfiguration: BusConfiguration = BusConfiguration()
 )
 
 private data class RoomRect(
@@ -394,7 +404,28 @@ private fun saveDevices(context: Context, devices: List<Device>) {
         .edit().putString(KEY_DEVICES, array.toString()).apply()
 }
 
-private fun exportProjectJson(devices: List<Device>, apartment: ApartmentPlan): String {
+private fun loadBusConfiguration(context: Context): BusConfiguration {
+    val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    return BusConfiguration(
+        showN = prefs.getBoolean(KEY_BUS_N, false),
+        showPe = prefs.getBoolean(KEY_BUS_PE, false),
+        showPen = prefs.getBoolean(KEY_BUS_PEN, false)
+    )
+}
+
+private fun saveBusConfiguration(context: Context, configuration: BusConfiguration) {
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        .putBoolean(KEY_BUS_N, configuration.showN)
+        .putBoolean(KEY_BUS_PE, configuration.showPe)
+        .putBoolean(KEY_BUS_PEN, configuration.showPen)
+        .apply()
+}
+
+private fun exportProjectJson(
+    devices: List<Device>,
+    apartment: ApartmentPlan,
+    busConfiguration: BusConfiguration
+): String {
     val items = JSONArray()
     devices.forEach { items.put(deviceToJson(it)) }
     return JSONObject().apply {
@@ -402,6 +433,11 @@ private fun exportProjectJson(devices: List<Device>, apartment: ApartmentPlan): 
         put("formatVersion", 1)
         put("devices", items)
         put("apartment", apartmentToJson(apartment))
+        put("busConfiguration", JSONObject().apply {
+            put("showN", busConfiguration.showN)
+            put("showPe", busConfiguration.showPe)
+            put("showPen", busConfiguration.showPen)
+        })
     }.toString(2)
 }
 
@@ -413,7 +449,13 @@ private fun importProjectJson(raw: String): ImportedProject? = runCatching {
     val devices = parseDeviceArray(root.optJSONArray("devices") ?: JSONArray())
     val apartmentObject = root.optJSONObject("apartment")
         ?: throw IllegalArgumentException("В файле нет плана квартиры")
-    ImportedProject(devices, parseApartment(apartmentObject))
+    val busObject = root.optJSONObject("busConfiguration")
+    val busConfiguration = BusConfiguration(
+        showN = busObject?.optBoolean("showN", false) ?: false,
+        showPe = busObject?.optBoolean("showPe", false) ?: false,
+        showPen = busObject?.optBoolean("showPen", false) ?: false
+    )
+    ImportedProject(devices, parseApartment(apartmentObject), busConfiguration)
 }.getOrNull()
 
 private data class CatalogTemplate(
@@ -485,6 +527,7 @@ private fun ElectroApp() {
         mutableStateListOf<Device>().apply { addAll(loadDevices(context)) }
     }
     var apartmentPlan by remember(context) { mutableStateOf(loadApartmentPlan(context)) }
+    var busConfiguration by remember(context) { mutableStateOf(loadBusConfiguration(context)) }
     var nextPlanElementId by remember {
         mutableLongStateOf(((apartmentPlan.rooms.flatMap { room ->
             room.elements.map { it.id } + room.cables.map { it.id }
@@ -500,13 +543,14 @@ private fun ElectroApp() {
 
     LaunchedEffect(devices.toList()) { saveDevices(context, devices.toList()) }
     LaunchedEffect(apartmentPlan) { saveApartmentPlan(context, apartmentPlan) }
+    LaunchedEffect(busConfiguration) { saveBusConfiguration(context, busConfiguration) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         if (uri != null) {
             runCatching {
-                val json = exportProjectJson(devices.toList(), apartmentPlan)
+                val json = exportProjectJson(devices.toList(), apartmentPlan, busConfiguration)
                 context.contentResolver.openOutputStream(uri)?.use { stream ->
                     stream.write(json.toByteArray(Charsets.UTF_8))
                 } ?: error("Не удалось открыть файл для записи")
@@ -533,6 +577,7 @@ private fun ElectroApp() {
                 devices.clear()
                 devices.addAll(imported.devices)
                 apartmentPlan = imported.apartment
+                busConfiguration = imported.busConfiguration
                 nextId = (devices.maxOfOrNull { it.id } ?: 0L) + 1L
                 nextRoomId = (apartmentPlan.rooms.maxOfOrNull { it.id } ?: 0L) + 1L
                 nextPlanElementId = ((apartmentPlan.rooms.flatMap { room ->
@@ -575,7 +620,7 @@ private fun ElectroApp() {
                 TopAppBar(title = {
                     Column {
                         Text("ЭлектроПроект", fontWeight = FontWeight.Bold)
-                        Text("Проектирование электрики · v1.2",
+                        Text("Проектирование электрики · v1.5",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -634,7 +679,9 @@ private fun ElectroApp() {
                             else "Место занято или аппарат выходит за границы щита"
                         ok
                     },
-                    message = message
+                    message = message,
+                    busConfiguration = busConfiguration,
+                    onBusConfigurationChange = { busConfiguration = it }
                 )
                 Page.PLAN -> PlanPage(
                     Modifier.padding(padding),
@@ -705,7 +752,9 @@ private fun BoardPage(
     onEdit: (Device) -> Unit,
     onDelete: (Device) -> Unit,
     onMove: (Long, Int, Int) -> Boolean,
-    message: String
+    message: String,
+    busConfiguration: BusConfiguration,
+    onBusConfigurationChange: (BusConfiguration) -> Unit
 ) {
     var catalogOpen by remember { mutableStateOf(false) }
     val occupied = devices.sumOf { it.modules }
@@ -726,7 +775,11 @@ private fun BoardPage(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         PanelLayout(devices, onMove)
-        Panel3DPreview(devices.toList())
+        Panel3DPreview(
+            devices = devices.toList(),
+            busConfiguration = busConfiguration,
+            onBusConfigurationChange = onBusConfigurationChange
+        )
         if (message.isNotBlank()) {
             Text(message, color = if (message.contains("занято") ||
                 message.contains("Не хватает") || message.contains("нет свободного"))
