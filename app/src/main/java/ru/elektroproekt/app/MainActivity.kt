@@ -2357,23 +2357,38 @@ private fun Apartment3DView(apartment: ApartmentPlan) {
     }
 }
 
+private fun terminalCountFor(device: Device): Int {
+    val polesText = device.poles.trim().uppercase()
+    val basePoles = Regex("""\d+""").find(polesText)?.value?.toIntOrNull()
+    val count = when {
+        polesText.contains("+N") -> (basePoles ?: 1) + 1
+        basePoles != null -> basePoles
+        else -> device.modules
+    }
+    return count.coerceIn(1, 4)
+}
+
 @Composable
-private fun Panel3DPreview(devices: List<Device>) {
+private fun Panel3DPreview(
+    devices: List<Device>,
+    busConfiguration: BusConfiguration,
+    onBusConfigurationChange: (BusConfiguration) -> Unit
+) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Text("3D-ЭСКИЗ ЭЛЕКТРОЩИТА",
+            Text("3D-МОДЕЛЬ ЭЛЕКТРОЩИТА",
                 color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.labelLarge)
-            Text("Аппараты отображаются в корпусе по их ряду, DIN-позиции и количеству модулей.",
+            Text("Аппараты различаются по типу и числу полюсов. Верхние и нижние клеммы показаны для каждого полюса.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Canvas(Modifier.fillMaxWidth().height(244.dp)
+            Canvas(Modifier.fillMaxWidth().height(300.dp)
                 .background(Color(0xFF111C27), RoundedCornerShape(10.dp))) {
-                val unit = (size.height / 244f).coerceIn(1f, 2.4f)
+                val unit = (size.height / 300f).coerceIn(1f, 2.4f)
                 val panelWidth = minOf(size.width - 30f, 430f * unit)
-                val panelHeight = 218f * unit
+                val panelHeight = 270f * unit
                 val left = (size.width - panelWidth) / 2f
-                val top = (size.height - panelHeight) / 2f + 4f * unit
+                val top = (size.height - panelHeight) / 2f + 10f * unit
                 val right = left + panelWidth
                 val bottom = top + panelHeight
                 val topFace = Path().apply {
@@ -2398,13 +2413,22 @@ private fun Panel3DPreview(devices: List<Device>) {
                 drawRoundRect(Color(0xFF344A5A), topLeft = Offset(left + 7f * unit, top + 8f * unit),
                     size = Size(panelWidth - 14f * unit, panelHeight - 16f * unit),
                     cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f * unit))
-                drawRoundRect(Color(0xFF17232D), topLeft = Offset(left + 16f * unit, top + 30f * unit),
-                    size = Size(panelWidth - 32f * unit, 164f * unit),
+                drawRoundRect(Color(0xFF17232D), topLeft = Offset(left + 16f * unit, top + 28f * unit),
+                    size = Size(panelWidth - 32f * unit, 232f * unit),
                     cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f * unit))
                 val innerLeft = left + 24f * unit
                 val innerWidth = panelWidth - 48f * unit
                 val moduleWidth = innerWidth / MODULES_PER_ROW
-                val rowYs = listOf(top + 50f * unit, top + 126f * unit)
+                val rowYs = listOf(top + 48f * unit, top + 122f * unit)
+
+                fun drawTerminal(x: Float, y: Float) {
+                    drawCircle(Color(0xFF101820), 4.2f * unit, Offset(x, y))
+                    drawCircle(Color(0xFFD8E1E6), 3.2f * unit, Offset(x, y))
+                    drawLine(Color(0xFF596B76),
+                        Offset(x - 1.8f * unit, y),
+                        Offset(x + 1.8f * unit, y), 0.9f * unit)
+                }
+
                 rowYs.forEachIndexed { rowIndex, y ->
                     drawRoundRect(Color(0xFF8999A5), topLeft = Offset(innerLeft - 3f * unit, y + 49f * unit),
                         size = Size(innerWidth + 6f * unit, 5f * unit),
@@ -2420,14 +2444,21 @@ private fun Panel3DPreview(devices: List<Device>) {
                             size = Size(moduleWidth - unit, 43f * unit),
                             style = androidx.compose.ui.graphics.drawscope.Stroke(width = 0.6f * unit))
                     }
+
                     devices.filter { it.row == rowIndex }.sortedBy { it.start }.forEach { device ->
                         val x = innerLeft + device.start * moduleWidth
                         val width = moduleWidth * device.modules - 1.5f * unit
+                        val type = device.type.lowercase()
+                        val isRcd = type.contains("узо")
+                        val isRcbo = type.contains("диф")
+                        val isSurge = type.contains("узип") || type.contains("уздп")
                         val bodyColor = when {
-                            device.type.contains("УЗО", true) -> Color(0xFF347F72)
-                            device.type.contains("диф", true) -> Color(0xFF8A6536)
+                            isRcd -> Color(0xFF287C70)
+                            isRcbo -> Color(0xFF906A36)
+                            isSurge -> Color(0xFF765F9A)
                             else -> Color(0xFF3B718F)
                         }
+                        val poles = terminalCountFor(device)
                         val blockSide = Path().apply {
                             moveTo(x + 2f * unit, y + 4f * unit)
                             lineTo(x + 7f * unit, y)
@@ -2442,12 +2473,25 @@ private fun Panel3DPreview(devices: List<Device>) {
                         drawRoundRect(bodyColor, topLeft = Offset(x + 2.5f * unit, y + 5f * unit),
                             size = Size((width - 3f * unit).coerceAtLeast(4f * unit), 36f * unit),
                             cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f * unit))
+
+                        // Schematic terminal screws: one pair per entered pole.
+                        val terminalInset = minOf(6f * unit, width * 0.18f)
+                        val terminalSpan = (width - terminalInset * 2f).coerceAtLeast(0f)
+                        for (terminal in 0 until poles) {
+                            val tx = if (poles == 1) x + width / 2f
+                                else x + terminalInset + terminalSpan * terminal / (poles - 1).toFloat()
+                            drawTerminal(tx, y + 3.5f * unit)
+                            drawTerminal(tx, y + 40.5f * unit)
+                        }
+
                         val toggleWidth = minOf(11f * unit, (width - 8f * unit).coerceAtLeast(4f * unit))
                         drawRoundRect(Color(0xFFE1E7E9),
                             topLeft = Offset(x + width / 2f - toggleWidth / 2f, y + 16f * unit),
                             size = Size(toggleWidth, 14f * unit),
                             cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f * unit))
-                        drawCircle(Color(0xFF65D58B), 2f * unit, Offset(x + width - 6f * unit, y + 10f * unit))
+                        drawCircle(Color(0xFF65D58B), 2f * unit,
+                            Offset(x + width - 6f * unit, y + 10f * unit))
+
                         val textPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                             color = android.graphics.Color.WHITE
                             textSize = 7f * unit
@@ -2456,28 +2500,95 @@ private fun Panel3DPreview(devices: List<Device>) {
                         }
                         drawContext.canvas.nativeCanvas.drawText("Q" + device.id,
                             x + width / 2f, y + 13f * unit, textPaint)
-                        if (device.modules >= 2 && width > 35f * unit) {
-                            textPaint.textSize = 6.5f * unit
-                            drawContext.canvas.nativeCanvas.drawText(device.current + "A",
-                                x + width / 2f, y + 35f * unit, textPaint)
+                        if (isRcd || isRcbo) {
+                            drawCircle(Color(0xFFFFE08A), 2.5f * unit,
+                                Offset(x + width - 7f * unit, y + 29f * unit))
+                            textPaint.textSize = 5.5f * unit
+                            drawContext.canvas.nativeCanvas.drawText("T",
+                                x + width - 7f * unit, y + 31f * unit, textPaint)
+                        } else {
+                            textPaint.textSize = 5.5f * unit
+                            drawContext.canvas.nativeCanvas.drawText(
+                                (device.curve + device.current).take(7),
+                                x + width / 2f, y + 35f * unit, textPaint
+                            )
                         }
                     }
                 }
+
+                val enabledBusbars = buildList {
+                    if (busConfiguration.showN) add("N" to Color(0xFF4F9ED8))
+                    if (busConfiguration.showPe) add("PE" to Color(0xFFB7C94A))
+                    if (busConfiguration.showPen) add("PEN" to Color(0xFFC9A85B))
+                }
+                val busStartY = top + 195f * unit
+                enabledBusbars.forEachIndexed { index, item ->
+                    val y = busStartY + index * 17f * unit
+                    drawRoundRect(Color(0xFF3B4D59),
+                        topLeft = Offset(innerLeft + 5f * unit, y - 4f * unit),
+                        size = Size(innerWidth - 10f * unit, 9f * unit),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f * unit))
+                    drawRoundRect(item.second,
+                        topLeft = Offset(innerLeft + 42f * unit, y - 1.5f * unit),
+                        size = Size(innerWidth - 58f * unit, 3f * unit),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.5f * unit))
+                    val textPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = android.graphics.Color.WHITE
+                        textSize = 7f * unit
+                        typeface = android.graphics.Typeface.DEFAULT_BOLD
+                    }
+                    drawContext.canvas.nativeCanvas.drawText(item.first,
+                        innerLeft + 9f * unit, y + 2f * unit, textPaint)
+                    var screwX = innerLeft + 48f * unit
+                    while (screwX < innerLeft + innerWidth - 18f * unit) {
+                        drawCircle(Color(0xFFE2E5E7), 1.5f * unit, Offset(screwX, y))
+                        screwX += 18f * unit
+                    }
+                }
+
                 val headerPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                     color = android.graphics.Color.rgb(215, 229, 237)
                     textSize = 10f * unit
                     typeface = android.graphics.Typeface.DEFAULT_BOLD
                 }
-                drawContext.canvas.nativeCanvas.drawText("ЭЛЕКТРОЩИТ · 24 DIN",
-                    left + 18f * unit, top + 23f * unit, headerPaint)
+                drawContext.canvas.nativeCanvas.drawText("ЩИТ · DIN-МОДУЛИ",
+                    left + 18f * unit, top + 22f * unit, headerPaint)
                 val footPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                     color = android.graphics.Color.rgb(156, 178, 191)
-                    textSize = 8f * unit
+                    textSize = 7f * unit
                 }
-                drawContext.canvas.nativeCanvas.drawText("РЯД 1", left + 9f * unit, top + 83f * unit, footPaint)
-                drawContext.canvas.nativeCanvas.drawText("РЯД 2", left + 9f * unit, top + 159f * unit, footPaint)
+                drawContext.canvas.nativeCanvas.drawText("РЯД 1",
+                    left + 9f * unit, top + 82f * unit, footPaint)
+                drawContext.canvas.nativeCanvas.drawText("РЯД 2",
+                    left + 9f * unit, top + 156f * unit, footPaint)
+                if (enabledBusbars.isEmpty()) {
+                    drawContext.canvas.nativeCanvas.drawText("ШИНЫ НЕ ВЫБРАНЫ",
+                        innerLeft + 10f * unit, top + 222f * unit, footPaint)
+                }
             }
-            Text("Объёмный эскиз корпуса и лицевых панелей. Реальные клеммы, внутренние перемычки, шины и точные размеры конкретных моделей пока не смоделированы.",
+
+            Text("Шины, предусмотренные схемой объекта",
+                style = MaterialTheme.typography.titleSmall)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(
+                    checked = busConfiguration.showN,
+                    onCheckedChange = { onBusConfigurationChange(busConfiguration.copy(showN = it)) }
+                )
+                Text("N", style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.width(10.dp))
+                Checkbox(
+                    checked = busConfiguration.showPe,
+                    onCheckedChange = { onBusConfigurationChange(busConfiguration.copy(showPe = it)) }
+                )
+                Text("PE", style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.width(10.dp))
+                Checkbox(
+                    checked = busConfiguration.showPen,
+                    onCheckedChange = { onBusConfigurationChange(busConfiguration.copy(showPen = it)) }
+                )
+                Text("PEN", style = MaterialTheme.typography.bodyMedium)
+            }
+            Text("Клеммы и шины показаны как визуальная модель по введённым параметрам. Электрические соединения между клеммами и шинами пока не задаются и автоматически не создаются. Это не схема подключения и не проверка соответствия ПУЭ/ГОСТ.",
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall)
         }
