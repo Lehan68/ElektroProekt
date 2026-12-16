@@ -4200,59 +4200,292 @@ private fun AiPage(
     busConfiguration: BusConfiguration,
     panelConnections: List<PanelConnection>
 ) {
+    var account by remember { mutableStateOf(ChatGptPlanClient.currentAccount(context)) }
+    var models by remember { mutableStateOf(emptyList<ChatGptModel>()) }
+    var selectedModel by remember { mutableStateOf("") }
+    var modelMenuOpen by remember { mutableStateOf(false) }
     var question by remember { mutableStateOf("") }
+    var messages by remember { mutableStateOf(emptyList<ChatGptTurn>()) }
+    var status by remember { mutableStateOf("") }
+    var authLoading by remember { mutableStateOf(false) }
+    var modelLoading by remember { mutableStateOf(false) }
+    var sending by remember { mutableStateOf(false) }
+
     val projectContext = remember(devices, apartmentPlan, busConfiguration, panelConnections) {
         buildChatGptProjectContext(devices, apartmentPlan, busConfiguration, panelConnections)
     }
+
+    LaunchedEffect(account?.clientId, account?.canUsePlan) {
+        val active = account
+        models = emptyList()
+        selectedModel = ""
+        if (active != null && active.canUsePlan) {
+            modelLoading = true
+            ChatGptPlanClient.loadModels(context) { result ->
+                modelLoading = false
+                result.onSuccess { available ->
+                    models = available
+                    if (available.isNotEmpty()) selectedModel = available.first().slug
+                    status = if (available.isEmpty()) {
+                        "OpenAI не вернул модели, доступные этому аккаунту."
+                    } else {
+                        "Подключение готово. Запросы используют разрешение твоего плана ChatGPT."
+                    }
+                }.onFailure {
+                    status = it.message ?: "Не удалось получить список моделей."
+                }
+            }
+        }
+    }
+
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("AI-ПОМОЩНИК", color = MaterialTheme.colorScheme.primary,
             style = MaterialTheme.typography.labelLarge)
-        Text("ChatGPT для твоего проекта", style = MaterialTheme.typography.headlineSmall)
+        Text("ChatGPT прямо в приложении", style = MaterialTheme.typography.headlineSmall)
+
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Передай ChatGPT актуальные данные из приложения: состав щита, характеристики аппаратов, ручные соединения, комнаты, электроточки и кабельные линии.")
-                Text(
-                    "Нажатие откроет системное меню отправки Android. Выбери ChatGPT. Вход в свой аккаунт Google/Gmail выполняй уже в официальном приложении ChatGPT или на chatgpt.com.",
-                    style = MaterialTheme.typography.bodySmall
-                )
+                if (account == null) {
+                    Text("Подключи свой аккаунт ChatGPT. Авторизация откроется в системном браузере, затем вернётся в приложение.")
+                    Text(
+                        "ЭлектроПроект запросит отдельное разрешение на использование доступного лимита ChatGPT для ответов ИИ. API-ключ вводить не нужно.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Button(
+                        onClick = {
+                            authLoading = true
+                            status = "Открываю страницу авторизации ChatGPT…"
+                            ChatGptPlanClient.signIn(context) { result ->
+                                authLoading = false
+                                result.onSuccess {
+                                    account = it
+                                    status = if (it.canUsePlan) {
+                                        "Аккаунт подключён. Загружаю доступные модели…"
+                                    } else {
+                                        "Аккаунт распознан, но разрешение на использование плана ChatGPT не выдано. Проверь согласие и доступность функции для своего тарифа."
+                                    }
+                                }.onFailure {
+                                    status = it.message ?: "Не удалось подключить ChatGPT."
+                                }
+                            }
+                        },
+                        enabled = !authLoading,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (authLoading) "Ожидаю авторизацию…" else "Continue with ChatGPT")
+                    }
+                } else {
+                    Text("Подключённый аккаунт", style = MaterialTheme.typography.titleMedium)
+                    Text(account?.email?.ifBlank { "ChatGPT" } ?: "ChatGPT")
+                    Text(
+                        if (account?.canUsePlan == true) "Использование плана ChatGPT разрешено"
+                        else "Вход выполнен, но разрешение на запросы от имени плана не выдано",
+                        color = if (account?.canUsePlan == true) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = {
+                            runCatching { ChatGptPlanClient.openUsageSettings(context) }
+                                .onFailure { status = "Не удалось открыть настройки использования ChatGPT." }
+                        }) {
+                            Text("Лимиты и разрешения")
+                        }
+                        TextButton(
+                            enabled = !authLoading && account?.canUsePlan != true,
+                            onClick = {
+                                authLoading = true
+                                status = "Повторно запрашиваю разрешение ChatGPT…"
+                                ChatGptPlanClient.signIn(context, requestConsentAgain = true) { result ->
+                                    authLoading = false
+                                    result.onSuccess {
+                                        account = it
+                                        status = if (it.canUsePlan) "Разрешение получено. Загружаю модели…"
+                                        else "Разрешение на использование плана не было выдано."
+                                    }.onFailure {
+                                        status = it.message ?: "Повторная авторизация не удалась."
+                                    }
+                                }
+                            }
+                        ) {
+                            Text("Повторить подключение")
+                        }
+                    }
+                    TextButton(
+                        enabled = !sending,
+                        onClick = {
+                            ChatGptPlanClient.disconnect(context) { message ->
+                                account = null
+                                models = emptyList()
+                                selectedModel = ""
+                                messages = emptyList()
+                                status = message
+                            }
+                            status = "Отключаю аккаунт…"
+                        }
+                    ) {
+                        Text("Отключить ChatGPT")
+                    }
+                }
             }
         }
-        OutlinedTextField(
-            value = question,
-            onValueChange = { question = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Что спросить у ChatGPT") },
-            placeholder = { Text("Например: проверь структуру щита и найди недостающие данные") },
-            minLines = 3,
-            maxLines = 6
-        )
-        Button(
-            onClick = {
-                val userPrompt = question.trim().ifBlank {
-                    "Проанализируй мой проект. Сначала кратко опиши, что в нём задано, затем перечисли противоречия, риски, недостающие исходные данные и вопросы, которые нужно проверить до монтажа. Не делай неподтверждённых выводов."
-                }
-                val sharedText = "$projectContext\n\n## Мой вопрос\n$userPrompt"
-                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, sharedText)
-                }
-                context.startActivity(Intent.createChooser(sendIntent, "Передать проект в ChatGPT"))
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Передать проект в ChatGPT")
+
+        if (status.isNotBlank()) {
+            Text(status, style = MaterialTheme.typography.bodySmall,
+                color = if (status.contains("ошиб", true) || status.contains("не выдан", true) ||
+                    status.contains("не удалось", true) || status.contains("лимит", true))
+                    MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
         }
+
+        if (account?.canUsePlan == true) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Модель ChatGPT", style = MaterialTheme.typography.titleMedium)
+                    if (modelLoading) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text("Получаю список моделей для подключённого аккаунта…",
+                            style = MaterialTheme.typography.bodySmall)
+                    } else if (models.isEmpty()) {
+                        Text("Нет доступных моделей. Проверь соединение и разрешения.",
+                            style = MaterialTheme.typography.bodySmall)
+                        OutlinedButton(onClick = {
+                            modelLoading = true
+                            ChatGptPlanClient.loadModels(context) { result ->
+                                modelLoading = false
+                                result.onSuccess {
+                                    models = it
+                                    selectedModel = it.firstOrNull()?.slug.orEmpty()
+                                }.onFailure { status = it.message ?: "Не удалось загрузить модели." }
+                            }
+                        }) {
+                            Text("Обновить модели")
+                        }
+                    } else {
+                        Box {
+                            OutlinedButton(onClick = { modelMenuOpen = true }) {
+                                val label = models.firstOrNull { it.slug == selectedModel }?.displayName
+                                    ?: "Выбрать модель"
+                                Text(label)
+                            }
+                            DropdownMenu(
+                                expanded = modelMenuOpen,
+                                onDismissRequest = { modelMenuOpen = false }
+                            ) {
+                                models.forEach { model ->
+                                    DropdownMenuItem(
+                                        text = { Text(model.displayName) },
+                                        onClick = {
+                                            selectedModel = model.slug
+                                            modelMenuOpen = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text("Используется разрешение ChatGPT plan. Управлять доступом и лимитами можно в настройках ChatGPT.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+
+        if (messages.isNotEmpty()) {
+            Text("Диалог", style = MaterialTheme.typography.titleMedium)
+            messages.forEach { turn ->
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            if (turn.role == "user") "Ты" else "ChatGPT",
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        Text(turn.text.ifBlank { if (sending && turn.role == "assistant") "ChatGPT отвечает…" else "" })
+                    }
+                }
+            }
+            TextButton(
+                enabled = !sending,
+                onClick = { messages = emptyList() }
+            ) {
+                Text("Очистить диалог")
+            }
+        }
+
+        if (account?.canUsePlan == true) {
+            Text("Вопрос по текущему проекту", style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(
+                value = question,
+                onValueChange = { question = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Напиши сообщение ChatGPT") },
+                placeholder = { Text("Например: проверь щит и укажи, какие данные нужно уточнить") },
+                minLines = 2,
+                maxLines = 5,
+                enabled = !sending
+            )
+            Button(
+                onClick = {
+                    val prompt = question.trim().ifBlank {
+                        "Проведи первичный разбор текущего проекта: перечисли, что задано, найди неполные данные и составь список проверок перед монтажом."
+                    }
+                    val history = (messages + ChatGptTurn("user", prompt)).takeLast(16)
+                    messages = history + ChatGptTurn("assistant", "")
+                    question = ""
+                    sending = true
+                    status = "Запрос отправлен в ChatGPT…"
+                    ChatGptPlanClient.ask(
+                        context = context,
+                        model = selectedModel,
+                        projectContext = projectContext,
+                        history = history,
+                        onDelta = { delta ->
+                            val current = messages.toMutableList()
+                            val lastIndex = current.lastIndex
+                            if (lastIndex >= 0 && current[lastIndex].role == "assistant") {
+                                current[lastIndex] = current[lastIndex].copy(
+                                    text = current[lastIndex].text + delta
+                                )
+                                messages = current
+                            }
+                        },
+                        onFinished = { result ->
+                            sending = false
+                            result.onSuccess {
+                                status = "Ответ получен через разрешение плана ChatGPT."
+                            }.onFailure { error ->
+                                val message = error.message ?: "Запрос не выполнен."
+                                val current = messages.toMutableList()
+                                val lastIndex = current.lastIndex
+                                if (lastIndex >= 0 && current[lastIndex].role == "assistant") {
+                                    current[lastIndex] = current[lastIndex].copy(
+                                        text = current[lastIndex].text.ifBlank { message }
+                                    )
+                                    messages = current
+                                }
+                                status = message
+                            }
+                        }
+                    )
+                },
+                enabled = !sending && selectedModel.isNotBlank(),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (sending) "ChatGPT отвечает…" else "Отправить в ChatGPT")
+            }
+        }
+
         Text(
-            "Важно: это передача контекста в отдельное приложение, а не встроенный чат. Ответ ChatGPT появится в ChatGPT, не внутри «ЭлектроПроект». Для автоматического чата по подписке нужен одобренный OpenAI доступ Sign in with ChatGPT; обычный API оплачивается отдельно.",
-            color = MaterialTheme.colorScheme.error,
-            style = MaterialTheme.typography.bodySmall
+            "Контекст щита, комнат, соединений и кабельных трасс передаётся вместе с вопросом. История диалога хранится только в памяти текущего запуска приложения. Доступность использования плана определяется OpenAI и твоим тарифом.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Text(
-            "В контекст включаются сохранённые данные проекта. Не отправляй сведения, которые не хочешь передавать внешнему сервису.",
-            style = MaterialTheme.typography.bodySmall
+            "Ответы ИИ — вспомогательная информация. Перед реальным подключением щита и кабелей необходима проверка специалистом по паспортам оборудования и действующим нормам.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error
         )
     }
 }
