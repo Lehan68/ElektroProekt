@@ -45,6 +45,7 @@ private data class Device(
     val name: String,
     val type: String,
     val manufacturer: String,
+    val model: String,
     val current: String,
     val modules: Int,
     val poles: String,
@@ -59,10 +60,36 @@ private data class Device(
 
 private data class PlanSymbol(val x: Float, val y: Float, val type: String)
 
+private data class CatalogTemplate(
+    val name: String,
+    val type: String,
+    val manufacturer: String,
+    val model: String,
+    val current: String,
+    val modules: Int,
+    val poles: String,
+    val curve: String = "",
+    val breaking: String = "",
+    val diffType: String = "",
+    val residual: String = ""
+)
+
+private val catalogTemplates = listOf(
+    CatalogTemplate("Автомат 1P C16", "Автомат", "Systeme Electric", "Артикул не указан", "16", 1, "1", "C"),
+    CatalogTemplate("Автомат 2P C25", "Автомат", "Systeme Electric", "Артикул не указан", "25", 2, "2", "C"),
+    CatalogTemplate("УЗО 2P 40A 30mA тип A", "УЗО", "Systeme Electric", "Артикул не указан", "40", 2, "2", diffType = "A", residual = "30"),
+    CatalogTemplate("Автомат 1P C16", "Автомат", "Schneider Electric", "Артикул не указан", "16", 1, "1", "C"),
+    CatalogTemplate("Автомат 2P C25", "Автомат", "Schneider Electric", "Артикул не указан", "25", 2, "2", "C"),
+    CatalogTemplate("Дифавтомат 1P+N C16 30mA тип A", "Дифавтомат", "Schneider Electric", "Артикул не указан", "16", 2, "2", "C", diffType = "A", residual = "30"),
+    CatalogTemplate("Автомат 1P C16", "Автомат", "ABB", "Артикул не указан", "16", 1, "1", "C"),
+    CatalogTemplate("Автомат 2P C25", "Автомат", "ABB", "Артикул не указан", "25", 2, "2", "C"),
+    CatalogTemplate("УЗО 2P 40A 30mA тип A", "УЗО", "ABB", "Артикул не указан", "40", 2, "2", diffType = "A", residual = "30")
+)
+
 private fun defaultDevices() = listOf(
-    Device(1, "Вводной автомат", "Автомат", "Systeme Electric", "25", 2,
+    Device(1, "Вводной автомат", "Автомат", "Systeme Electric", "Артикул не указан", "25", 2,
         "2", "C", "6", "", "", "Ввод", 0, 0),
-    Device(2, "Защита группы", "УЗО", "Systeme Electric", "40", 2,
+    Device(2, "Защита группы", "УЗО", "Systeme Electric", "Артикул не указан", "40", 2,
         "2", "", "", "A", "30", "Группы", 0, 2)
 )
 
@@ -79,6 +106,7 @@ private fun loadDevices(context: Context): List<Device> {
                     name = o.optString("name", "Аппарат"),
                     type = o.optString("type", "Автомат"),
                     manufacturer = o.optString("manufacturer", ""),
+                    model = o.optString("model", "Артикул не указан"),
                     current = o.optString("current", ""),
                     modules = o.optInt("modules", 1).coerceIn(1, MODULES_PER_ROW),
                     poles = o.optString("poles", ""),
@@ -100,7 +128,7 @@ private fun saveDevices(context: Context, devices: List<Device>) {
     devices.forEach { d ->
         array.put(JSONObject().apply {
             put("id", d.id); put("name", d.name); put("type", d.type)
-            put("manufacturer", d.manufacturer); put("current", d.current)
+            put("manufacturer", d.manufacturer); put("model", d.model); put("current", d.current)
             put("modules", d.modules); put("poles", d.poles); put("curve", d.curve)
             put("breaking", d.breaking); put("diffType", d.diffType)
             put("residual", d.residual); put("line", d.line)
@@ -192,6 +220,31 @@ private fun ElectroApp() {
                 Page.BOARD -> BoardPage(
                     Modifier.padding(padding), devices,
                     onAdd = { editorId = -1L; message = "" },
+                    onCatalogAdd = { template ->
+                        val pos = firstFree(devices, template.modules)
+                        if (pos == null) {
+                            message = "В щите нет свободного места для шаблона шириной ${template.modules} мод."
+                        } else {
+                            devices.add(Device(
+                                id = nextId++,
+                                name = template.name,
+                                type = template.type,
+                                manufacturer = template.manufacturer,
+                                model = template.model,
+                                current = template.current,
+                                modules = template.modules,
+                                poles = template.poles,
+                                curve = template.curve,
+                                breaking = template.breaking,
+                                diffType = template.diffType,
+                                residual = template.residual,
+                                line = "",
+                                row = pos.first,
+                                start = pos.second
+                            ))
+                            message = "Шаблон добавлен. Проверь паспортные данные и артикул."
+                        }
+                    },
                     onEdit = { editorId = it.id; message = "" },
                     onDelete = {
                         devices.removeAll { d -> d.id == it.id }
@@ -255,11 +308,13 @@ private fun BoardPage(
     modifier: Modifier,
     devices: SnapshotStateList<Device>,
     onAdd: () -> Unit,
+    onCatalogAdd: (CatalogTemplate) -> Unit,
     onEdit: (Device) -> Unit,
     onDelete: (Device) -> Unit,
     onMove: (Long, Int, Int) -> Boolean,
     message: String
 ) {
+    var catalogOpen by remember { mutableStateOf(false) }
     val occupied = devices.sumOf { it.modules }
     val free = ROWS * MODULES_PER_ROW - occupied
     Column(
@@ -285,7 +340,10 @@ private fun BoardPage(
                 style = MaterialTheme.typography.bodySmall)
         }
         Button(onClick = onAdd, modifier = Modifier.fillMaxWidth()) {
-            Text("+ Добавить аппарат")
+            Text("+ Добавить аппарат вручную")
+        }
+        OutlinedButton(onClick = { catalogOpen = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("Открыть каталог оборудования")
         }
         Text("ОБОРУДОВАНИЕ", style = MaterialTheme.typography.titleMedium)
         devices.sortedWith(compareBy<Device> { it.row }.thenBy { it.start }).forEach { d ->
@@ -300,7 +358,7 @@ private fun BoardPage(
                         Text("Q${d.id}", color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold)
                     }
-                    Text("${d.manufacturer.ifBlank { "Производитель не указан" }} · ряд ${d.row + 1}, модуль ${d.start + 1}",
+                    Text("${d.manufacturer.ifBlank { "Производитель не указан" }} · ${d.model} · ряд ${d.row + 1}, модуль ${d.start + 1}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -317,6 +375,15 @@ private fun BoardPage(
         Text("Состав и положение щита автоматически сохраняются на этом телефоне.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    if (catalogOpen) {
+        CatalogDialog(
+            onDismiss = { catalogOpen = false },
+            onSelect = { template ->
+                onCatalogAdd(template)
+                catalogOpen = false
+            }
+        )
     }
 }
 
@@ -403,6 +470,92 @@ private fun PanelLayout(
 }
 
 @Composable
+private fun CatalogDialog(
+    onDismiss: () -> Unit,
+    onSelect: (CatalogTemplate) -> Unit
+) {
+    var manufacturer by remember { mutableStateOf("Все") }
+    var category by remember { mutableStateOf("Все") }
+    var query by remember { mutableStateOf("") }
+    val manufacturers = listOf("Все", "Systeme Electric", "Schneider Electric", "ABB")
+    val categories = listOf("Все", "Автомат", "УЗО", "Дифавтомат")
+    val filtered = catalogTemplates.filter { item ->
+        (manufacturer == "Все" || item.manufacturer == manufacturer) &&
+            (category == "Все" || item.type == category) &&
+            (query.isBlank() || item.name.contains(query, true) ||
+                item.manufacturer.contains(query, true))
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Каталог оборудования") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 540.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    label = { Text("Поиск по названию или производителю") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("Производитель", style = MaterialTheme.typography.labelLarge)
+                manufacturers.forEach { brand ->
+                    FilterChip(
+                        selected = manufacturer == brand,
+                        onClick = { manufacturer = brand },
+                        label = { Text(brand) }
+                    )
+                }
+                Text("Тип аппарата", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    categories.forEach { kind ->
+                        FilterChip(
+                            selected = category == kind,
+                            onClick = { category = kind },
+                            label = { Text(kind) }
+                        )
+                    }
+                }
+                Text("Найдено: ${filtered.size}", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                filtered.forEach { item ->
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(item.name, fontWeight = FontWeight.SemiBold)
+                            Text(item.manufacturer, color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelMedium)
+                            Text("${item.current} А · ${item.poles}P · ${item.modules} DIN-мод.",
+                                style = MaterialTheme.typography.bodySmall)
+                            if (item.type == "Автомат") {
+                                Text("Характеристика ${item.curve}",
+                                    style = MaterialTheme.typography.bodySmall)
+                            } else {
+                                Text("${item.type} · тип ${item.diffType} · IΔn ${item.residual} мА",
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                            Text("Типовой шаблон. Артикул и паспортные параметры не подтверждены — сверить с документацией производителя.",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.labelSmall)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                TextButton(onClick = { onSelect(item) }) { Text("Добавить в щит") }
+                            }
+                        }
+                    }
+                }
+                if (filtered.isEmpty()) {
+                    Text("По этому запросу ничего не найдено.")
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } }
+    )
+}
+
+@Composable
 private fun DeviceDialog(
     device: Device?,
     onDismiss: () -> Unit,
@@ -411,6 +564,7 @@ private fun DeviceDialog(
     var name by remember(device?.id) { mutableStateOf(device?.name ?: "Новый аппарат") }
     var type by remember(device?.id) { mutableStateOf(device?.type ?: "Автомат") }
     var manufacturer by remember(device?.id) { mutableStateOf(device?.manufacturer ?: "Systeme Electric") }
+    var model by remember(device?.id) { mutableStateOf(device?.model ?: "Артикул не указан") }
     var current by remember(device?.id) { mutableStateOf(device?.current ?: "16") }
     var width by remember(device?.id) { mutableStateOf((device?.modules ?: 1).toString()) }
     var poles by remember(device?.id) { mutableStateOf(device?.poles ?: "1") }
@@ -429,6 +583,7 @@ private fun DeviceDialog(
                 OutlinedTextField(name, { name = it }, label = { Text("Название") }, singleLine = true)
                 OutlinedTextField(type, { type = it }, label = { Text("Тип аппарата") }, singleLine = true)
                 OutlinedTextField(manufacturer, { manufacturer = it }, label = { Text("Производитель") }, singleLine = true)
+                OutlinedTextField(model, { model = it }, label = { Text("Модель / артикул") }, singleLine = true)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(current, { current = it }, Modifier.weight(1f),
                         label = { Text("Ток, А") }, singleLine = true)
@@ -458,6 +613,7 @@ private fun DeviceDialog(
                     name = name.ifBlank { "Аппарат" },
                     type = type.ifBlank { "Устройство" },
                     manufacturer = manufacturer,
+                    model = model,
                     current = current,
                     modules = modules,
                     poles = poles,
@@ -535,7 +691,7 @@ private fun SchemePage(modifier: Modifier, devices: List<Device>) {
                         Text(d.name, fontWeight = FontWeight.SemiBold)
                         Text("${d.type} · ${d.current} А · ${d.modules} мод. · ряд ${d.row + 1}",
                             style = MaterialTheme.typography.bodySmall)
-                        Text("${d.manufacturer} · ${d.line}",
+                        Text("${d.manufacturer} · ${d.model} · ${d.line}",
                             style = MaterialTheme.typography.labelSmall)
                     }
                 }
