@@ -1963,11 +1963,11 @@ private fun buildCableCircuits(apartment: ApartmentPlan): List<CableCircuit> = b
                 "не рассчитано"
             }
             add(CableCircuit(
-                id = "room-\${room.id}-\${cable.id}",
+                id = "room-${room.id}-${cable.id}",
                 deviceId = cable.deviceId,
                 groupName = cable.groupName,
-                endpoints = "\${room.name}: \${from?.type ?: "точка?"} → \${to?.type ?: "точка?"}",
-                cableSpec = "\${cable.cableType} · \${cable.crossSection}",
+                endpoints = "${room.name}: ${from?.type ?: "точка?"} → ${to?.type ?: "точка?"}",
+                cableSpec = "${cable.cableType} · ${cable.crossSection}",
                 lengthLabel = length,
                 routeKind = "Внутри комнаты"
             ))
@@ -1979,12 +1979,12 @@ private fun buildCableCircuits(apartment: ApartmentPlan): List<CableCircuit> = b
         val from = fromRoom?.elements?.firstOrNull { it.id == cable.fromElementId }
         val to = toRoom?.elements?.firstOrNull { it.id == cable.toElementId }
         add(CableCircuit(
-            id = "inter-\${cable.id}",
+            id = "inter-${cable.id}",
             deviceId = cable.deviceId,
             groupName = cable.groupName,
-            endpoints = "\${fromRoom?.name ?: "комната?"}: \${from?.type ?: "точка?"} → \${toRoom?.name ?: "комната?"}: \${to?.type ?: "точка?"}",
-            cableSpec = "\${cable.cableType} · \${cable.crossSection}",
-            lengthLabel = "\${cable.estimatedLength.formatMeters()} м · вручную",
+            endpoints = "${fromRoom?.name ?: "комната?"}: ${from?.type ?: "точка?"} → ${toRoom?.name ?: "комната?"}: ${to?.type ?: "точка?"}",
+            cableSpec = "${cable.cableType} · ${cable.crossSection}",
+            lengthLabel = "${cable.estimatedLength.formatMeters()} м · вручную",
             routeKind = cable.routeKind
         ))
     }
@@ -1998,7 +1998,7 @@ private fun CableCircuitDetails(circuit: CableCircuit) {
     ) {
         Text(circuit.groupName, fontWeight = FontWeight.SemiBold)
         Text(circuit.endpoints, style = MaterialTheme.typography.bodySmall)
-        Text("\${circuit.cableSpec} · \${circuit.lengthLabel}",
+        Text("${circuit.cableSpec} · ${circuit.lengthLabel}",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(circuit.routeKind, style = MaterialTheme.typography.labelSmall,
@@ -2011,7 +2011,7 @@ private fun OneLineDiagram(devices: List<Device>, apartment: ApartmentPlan) {
     val orderedDevices = devices.sortedWith(compareBy<Device> { it.row }.thenBy { it.start })
     val circuits = buildCableCircuits(apartment)
     val mainDevice = orderedDevices.firstOrNull {
-        "\${it.name} \${it.line} \${it.type}".contains("ввод", ignoreCase = true)
+        "${it.name} ${it.line} ${it.type}".contains("ввод", ignoreCase = true)
     }
     val mainCircuits = circuits.filter { mainDevice != null && it.deviceId == mainDevice.id }
     val branchDevices = orderedDevices.filter { it.id != mainDevice?.id }
@@ -2027,7 +2027,7 @@ private fun OneLineDiagram(devices: List<Device>, apartment: ApartmentPlan) {
             Text("ОДНОЛИНЕЙНАЯ СХЕМА ЩИТА",
                 color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.labelLarge)
-            Text("Линий: \${circuits.size} · назначено аппаратам: $assignedCount · без назначения: \${unassigned.size}",
+            Text("Линий: ${circuits.size} · назначено аппаратам: $assignedCount · без назначения: ${unassigned.size}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
 
@@ -2037,12 +2037,12 @@ private fun OneLineDiagram(devices: List<Device>, apartment: ApartmentPlan) {
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
                 ) {
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("ВВОД · Q\${mainDevice.id}", color = MaterialTheme.colorScheme.primary,
+                        Text("ВВОД · Q${mainDevice.id}", color = MaterialTheme.colorScheme.primary,
                             style = MaterialTheme.typography.labelMedium)
                         Text(mainDevice.name, fontWeight = FontWeight.Bold)
-                        Text("\${mainDevice.type} · \${mainDevice.current} А · \${mainDevice.poles}P",
+                        Text("${mainDevice.type} · ${mainDevice.current} А · ${mainDevice.poles}P",
                             style = MaterialTheme.typography.bodySmall)
-                        Text("\${mainDevice.manufacturer} · \${mainDevice.model}",
+                        Text("${mainDevice.manufacturer} · ${mainDevice.model}",
                             style = MaterialTheme.typography.labelSmall)
                     }
                 }
@@ -2093,10 +2093,10 @@ private fun OneLineDiagram(devices: List<Device>, apartment: ApartmentPlan) {
                     }
                     Card(Modifier.weight(1f)) {
                         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text("Q\${device.id} · \${device.type}", color = MaterialTheme.colorScheme.primary,
+                            Text("Q${device.id} · ${device.type}", color = MaterialTheme.colorScheme.primary,
                                 style = MaterialTheme.typography.labelMedium)
                             Text(device.name, fontWeight = FontWeight.SemiBold)
-                            Text("\${device.current} А · \${device.poles}P · \${device.diffType.ifBlank { "тип не указан" }}",
+                            Text("${device.current} А · ${device.poles}P · ${device.diffType.ifBlank { "тип не указан" }}",
                                 style = MaterialTheme.typography.bodySmall)
                             if (branchCircuits.isEmpty()) {
                                 Text("Отходящие линии не назначены",
