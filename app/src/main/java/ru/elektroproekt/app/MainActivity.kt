@@ -68,7 +68,10 @@ private data class PlanElement(
     val x: Float,
     val y: Float,
     val type: String,
-    val wall: String = ""
+    val wall: String = "",
+    val openingWidthM: Float = 0.84f,
+    val openingHeightM: Float = 2.05f,
+    val sillHeightM: Float = 0f
 )
 
 private data class RoutePoint(val x: Float, val y: Float)
@@ -163,6 +166,9 @@ private fun roomToJson(room: RoomPlan) = JSONObject().apply {
             put("y", element.y)
             put("type", element.type)
             put("wall", element.wall)
+            put("openingWidthM", element.openingWidthM)
+            put("openingHeightM", element.openingHeightM)
+            put("sillHeightM", element.sillHeightM)
         })
     }
     put("elements", items)
@@ -203,12 +209,22 @@ private fun parseRoom(root: JSONObject, index: Int): RoomPlan {
         elements = buildList {
             for (i in 0 until elements.length()) {
                 val item = elements.optJSONObject(i) ?: continue
+                val elementType = item.optString("type", "Розетка")
                 add(PlanElement(
                     id = item.optLong("id", i.toLong() + 1).coerceAtLeast(1L),
                     x = item.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f),
                     y = item.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f),
-                    type = item.optString("type", "Розетка"),
-                    wall = item.optString("wall", "")
+                    type = elementType,
+                    wall = item.optString("wall", ""),
+                    openingWidthM = item.optDouble(
+                        "openingWidthM", if (elementType == "Дверь") 0.84 else 1.20
+                    ).toFloat().coerceIn(0.35f, 3f),
+                    openingHeightM = item.optDouble(
+                        "openingHeightM", if (elementType == "Дверь") 2.05 else 1.20
+                    ).toFloat().coerceIn(0.3f, 3.2f),
+                    sillHeightM = item.optDouble(
+                        "sillHeightM", if (elementType == "Дверь") 0.0 else 0.85
+                    ).toFloat().coerceIn(0f, 2.5f)
                 ))
             }
         },
@@ -1373,12 +1389,17 @@ private fun PlanPage(
                                     ((1f - x) * plan.width) to "Восток"
                                 )
                                 val wall = distances.minBy { it.first }.second
-                                val element = when (wall) {
+                                val baseElement = when (wall) {
                                     "Север" -> PlanElement(nextElementId(), x, 0f, selected, wall)
                                     "Юг" -> PlanElement(nextElementId(), x, 1f, selected, wall)
                                     "Запад" -> PlanElement(nextElementId(), 0f, y, selected, wall)
                                     else -> PlanElement(nextElementId(), 1f, y, selected, wall)
                                 }
+                                val element = baseElement.copy(
+                                    openingWidthM = if (selected == "Дверь") 0.84f else 1.20f,
+                                    openingHeightM = if (selected == "Дверь") 2.05f else 1.20f,
+                                    sillHeightM = if (selected == "Дверь") 0f else 0.85f
+                                )
                                 updateRoom(plan.copy(elements = plan.elements + element))
                             } else {
                                 updateRoom(plan.copy(elements = plan.elements +
@@ -1447,7 +1468,10 @@ private fun PlanPage(
                 if (element.type == "Дверь" || element.type == "Окно") {
                     val openingColor = if (element.type == "Дверь") Color(0xFFFFB74D)
                         else Color(0xFF55C8E8)
-                    val half = 17f
+                    val pixelsPerMeter = if (element.wall == "Север" || element.wall == "Юг")
+                        rect.width / plan.width else rect.height / plan.height
+                    val half = (element.openingWidthM * pixelsPerMeter / 2f)
+                        .coerceIn(8f, minOf(rect.width, rect.height) * 0.24f)
                     val gapColor = Color(0xFF202832)
                     when (element.wall) {
                         "Север", "Юг" -> {
@@ -1579,33 +1603,139 @@ private fun PlanPage(
         Text("Элементы комнаты · ${plan.elements.size}",
             style = MaterialTheme.typography.titleMedium)
         plan.elements.forEach { element ->
-            Card(Modifier.fillMaxWidth()) {
-                Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    val location = if (element.wall.isNotBlank()) " · стена ${element.wall}"
-                        else " · ${(element.x * plan.width).formatMeters()} м, ${(element.y * plan.height).formatMeters()} м"
-                    Column(Modifier.weight(1f)) {
-                        Text(element.type, fontWeight = FontWeight.SemiBold)
-                        Text(location, style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    TextButton(onClick = {
+            if (element.type == "Дверь" || element.type == "Окно") {
+                OpeningElementEditor(
+                    element = element,
+                    onApply = { edited ->
+                        updateRoom(plan.copy(elements = plan.elements.map {
+                            if (it.id == edited.id) edited else it
+                        }))
+                    },
+                    onDelete = {
                         updateRoom(plan.copy(
                             elements = plan.elements.filterNot { it.id == element.id },
                             cables = plan.cables.filterNot {
                                 it.fromElementId == element.id || it.toElementId == element.id
                             }
                         ))
-                        if (pendingCableStart == element.id) {
-                            pendingCableStart = null
-                            pendingCableWaypoints = emptyList()
+                    }
+                )
+            } else {
+                Card(Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        val location = if (element.wall.isNotBlank()) " · стена " + element.wall
+                            else " · " + (element.x * plan.width).formatMeters() + " м, " +
+                                (element.y * plan.height).formatMeters() + " м"
+                        Column(Modifier.weight(1f)) {
+                            Text(element.type, fontWeight = FontWeight.SemiBold)
+                            Text(location, style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                    }) { Text("Удалить") }
+                        TextButton(onClick = {
+                            updateRoom(plan.copy(
+                                elements = plan.elements.filterNot { it.id == element.id },
+                                cables = plan.cables.filterNot {
+                                    it.fromElementId == element.id || it.toElementId == element.id
+                                }
+                            ))
+                            if (pendingCableStart == element.id) {
+                                pendingCableStart = null
+                                pendingCableWaypoints = emptyList()
+                            }
+                        }) { Text("Удалить") }
+                    }
                 }
             }
         }
+
         Text("Длины рассчитаны по геометрии нарисованной линии на плане. Не учитываются вертикальные подъёмы/спуски, запас кабеля, обход препятствий и фактический способ прокладки. Марка и сечение — введённые пользователем значения; электротехническая допустимость не проверяется. Не используй ведомость как основание для покупки и монтажа без проверки специалистом.",
             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+
+@Composable
+private fun OpeningElementEditor(
+    element: PlanElement,
+    onApply: (PlanElement) -> Unit,
+    onDelete: () -> Unit
+) {
+    val isDoor = element.type == "Дверь"
+    var widthText by remember(element.id, element.openingWidthM) {
+        mutableStateOf(element.openingWidthM.toString())
+    }
+    var heightText by remember(element.id, element.openingHeightM) {
+        mutableStateOf(element.openingHeightM.toString())
+    }
+    var sillText by remember(element.id, element.sillHeightM) {
+        mutableStateOf(element.sillHeightM.toString())
+    }
+    var error by remember(element.id) { mutableStateOf("") }
+
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(element.type, fontWeight = FontWeight.SemiBold)
+                    Text("Стена: " + element.wall,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                TextButton(onClick = onDelete) { Text("Удалить") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = widthText,
+                    onValueChange = { widthText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } },
+                    modifier = Modifier.weight(1f),
+                    label = { Text("Ширина, м") },
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = heightText,
+                    onValueChange = { heightText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } },
+                    modifier = Modifier.weight(1f),
+                    label = { Text("Высота, м") },
+                    singleLine = true
+                )
+            }
+            if (!isDoor) {
+                OutlinedTextField(
+                    value = sillText,
+                    onValueChange = { sillText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Высота подоконника от пола, м") },
+                    singleLine = true
+                )
+            }
+            Button(onClick = {
+                val width = widthText.replace(',', '.').toFloatOrNull()
+                val height = heightText.replace(',', '.').toFloatOrNull()
+                val sill = if (isDoor) 0f else sillText.replace(',', '.').toFloatOrNull()
+                if (width == null || height == null || sill == null ||
+                    !width.isFinite() || !height.isFinite() || !sill.isFinite() ||
+                    width !in 0.35f..3f ||
+                    height !in (if (isDoor) 1.4f..3.2f else 0.3f..2.8f) ||
+                    sill !in 0f..2.5f || (!isDoor && sill + height > 3.5f)
+                ) {
+                    error = "Проверь размеры: ширина 0,35–3 м; высота двери 1,4–3,2 м, окна 0,3–2,8 м; верх окна не выше 3,5 м."
+                } else {
+                    error = ""
+                    onApply(element.copy(
+                        openingWidthM = width,
+                        openingHeightM = height,
+                        sillHeightM = sill
+                    ))
+                }
+            }, modifier = Modifier.fillMaxWidth()) {
+                Text("Сохранить размеры проёма")
+            }
+            if (error.isNotBlank()) {
+                Text(error, color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.labelSmall)
+            }
+        }
     }
 }
 
@@ -1993,29 +2123,36 @@ private fun Apartment3DView(apartment: ApartmentPlan) {
                             listOf("Север", "Восток", "Юг", "Запад").forEach { side ->
                                 val edgeLength = if (side == "Север" || side == "Юг") room.width else room.height
                                 val openings = room.elements
-                                    .filter { (it.type == "Дверь" || it.type == "Окно") && it.wall == side }
+                                    .filter { (it.type == "Дверь" || it.type == "Окно") && nearestWall(room, it) == side }
                                     .sortedBy { if (side == "Север" || side == "Юг") it.x else it.y }
                                 var cursor = 0f
                                 openings.forEach { opening ->
                                     val center = (if (side == "Север" || side == "Юг") opening.x else opening.y)
                                         .coerceIn(0f, 1f)
-                                    val halfMeters = if (opening.type == "Дверь") 0.42f else 0.60f
-                                    val half = (halfMeters / edgeLength.coerceAtLeast(0.1f)).coerceAtMost(0.45f)
+                                    val half = (opening.openingWidthM / edgeLength.coerceAtLeast(0.1f) / 2f)
+                                        .coerceAtMost(0.45f)
                                     val from = (center - half).coerceAtLeast(0f)
                                     val to = (center + half).coerceAtMost(1f)
                                     if (from > cursor) drawWallFace(room, side, cursor, from, 0f, wallHeight)
+                                    val openingBottom: Float
+                                    val openingTop: Float
                                     if (opening.type == "Дверь") {
-                                        drawWallFace(room, side, from, to, 2.05f, wallHeight)
+                                        openingBottom = 0f
+                                        openingTop = opening.openingHeightM.coerceIn(0.5f, wallHeight)
+                                        drawWallFace(room, side, from, to, openingTop, wallHeight)
                                     } else {
-                                        drawWallFace(room, side, from, to, 0f, 0.85f)
-                                        drawWallFace(room, side, from, to, 2.05f, wallHeight)
-                                        drawWallFace(room, side, from, to, 0.85f, 2.05f,
-                                            Color(0xFF65B9D8).copy(alpha = 0.24f))
+                                        openingBottom = opening.sillHeightM.coerceIn(0f, wallHeight - 0.1f)
+                                        openingTop = (openingBottom + opening.openingHeightM)
+                                            .coerceIn(openingBottom + 0.1f, wallHeight)
+                                        drawWallFace(room, side, from, to, 0f, openingBottom)
+                                        drawWallFace(room, side, from, to, openingTop, wallHeight)
+                                        drawWallFace(room, side, from, to, openingBottom, openingTop,
+                                            Color(0xFF65B9D8).copy(alpha = 0.22f))
                                     }
-                                    val lowerLeft = wallPoint(room, side, from, if (opening.type == "Окно") 0.85f else 0f)
-                                    val lowerRight = wallPoint(room, side, to, if (opening.type == "Окно") 0.85f else 0f)
-                                    val upperLeft = wallPoint(room, side, from, if (opening.type == "Дверь") 2.05f else 2.05f)
-                                    val upperRight = wallPoint(room, side, to, if (opening.type == "Дверь") 2.05f else 2.05f)
+                                    val lowerLeft = wallPoint(room, side, from, openingBottom)
+                                    val lowerRight = wallPoint(room, side, to, openingBottom)
+                                    val upperLeft = wallPoint(room, side, from, openingTop)
+                                    val upperRight = wallPoint(room, side, to, openingTop)
                                     drawLine(Color(0xFFE3B878), project(lowerLeft.first, lowerLeft.second, lowerLeft.third),
                                         project(upperLeft.first, upperLeft.second, upperLeft.third), 2f)
                                     drawLine(Color(0xFFE3B878), project(lowerRight.first, lowerRight.second, lowerRight.third),
@@ -2160,7 +2297,7 @@ private fun Apartment3DView(apartment: ApartmentPlan) {
                 Checkbox(checked = showRoutes, onCheckedChange = { showRoutes = it })
                 Text("Кабельные трассы", style = MaterialTheme.typography.bodySmall)
             }
-            Text("Проёмы показаны условно: дверь 0,84 × 2,05 м, окно 1,20 м шириной с подоконником 0,85 м. Точные размеры пока не задаются в редакторе. Высотные участки и положение устройств в 3D — визуальное представление, не исполнительная схема и не проверка монтажа.",
+            Text("Размеры дверей и окон задаются на вкладке «План» и сохраняются в проекте. Положение трасс и устройств на высоте остаётся визуальной моделью, а не исполнительной схемой или проверкой монтажа.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error)
         }
