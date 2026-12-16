@@ -367,8 +367,9 @@ private fun ElectroApp() {
     }
     var apartmentPlan by remember(context) { mutableStateOf(loadApartmentPlan(context)) }
     var nextPlanElementId by remember {
-        mutableLongStateOf((apartmentPlan.rooms.flatMap { it.elements }
-            .maxOfOrNull { it.id } ?: 0L) + 1L)
+        mutableLongStateOf((apartmentPlan.rooms.flatMap { room ->
+            room.elements.map { it.id } + room.cables.map { it.id }
+        }.maxOrNull() ?: 0L) + 1L)
     }
     var nextRoomId by remember {
         mutableLongStateOf((apartmentPlan.rooms.maxOfOrNull { it.id } ?: 0L) + 1L)
@@ -415,8 +416,9 @@ private fun ElectroApp() {
                 apartmentPlan = imported.apartment
                 nextId = (devices.maxOfOrNull { it.id } ?: 0L) + 1L
                 nextRoomId = (apartmentPlan.rooms.maxOfOrNull { it.id } ?: 0L) + 1L
-                nextPlanElementId = (apartmentPlan.rooms.flatMap { it.elements }
-                    .maxOfOrNull { it.id } ?: 0L) + 1L
+                nextPlanElementId = (apartmentPlan.rooms.flatMap { room ->
+                    room.elements.map { it.id } + room.cables.map { it.id }
+                }.maxOrNull() ?: 0L) + 1L
                 message = "Проект импортирован"
             }
         }
