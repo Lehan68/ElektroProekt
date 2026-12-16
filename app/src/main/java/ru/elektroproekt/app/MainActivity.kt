@@ -1,6 +1,9 @@
 package ru.elektroproekt.app
 
 import android.content.Context
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.graphics.pdf.PdfDocument
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -646,6 +649,324 @@ private fun importProjectJson(raw: String): ImportedProject? = runCatching {
     )
 }.getOrNull()
 
+
+private fun buildProjectReportPdf(
+    devices: List<Device>,
+    apartment: ApartmentPlan,
+    busConfiguration: BusConfiguration,
+    panelConnections: List<PanelConnection>
+): ByteArray {
+    val document = android.graphics.pdf.PdfDocument()
+    val pageWidth = 595
+    val pageHeight = 842
+    val margin = 36f
+    val contentWidth = pageWidth - margin * 2f
+    val bottomLimit = pageHeight - 54f
+    val bodyPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.rgb(38, 48, 58)
+        textSize = 9f
+        typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
+    }
+    val smallPaint = android.graphics.Paint(bodyPaint).apply { textSize = 8f }
+    val headingPaint = android.graphics.Paint(bodyPaint).apply {
+        color = android.graphics.Color.rgb(21, 65, 92)
+        textSize = 17f
+        typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD)
+    }
+    val sectionPaint = android.graphics.Paint(bodyPaint).apply {
+        color = android.graphics.Color.rgb(21, 65, 92)
+        textSize = 11f
+        typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD)
+    }
+    val boldPaint = android.graphics.Paint(bodyPaint).apply {
+        typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD)
+    }
+    val headerFill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.rgb(229, 238, 245)
+        style = android.graphics.Paint.Style.FILL
+    }
+    val rulePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.rgb(190, 202, 212)
+        strokeWidth = 0.7f
+    }
+    var page: android.graphics.pdf.PdfDocument.Page? = null
+    var canvas: android.graphics.Canvas? = null
+    var pageNumber = 0
+    var y = 0f
+
+    fun openPage(title: String) {
+        pageNumber++
+        page = document.startPage(
+            android.graphics.pdf.PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create()
+        )
+        canvas = page!!.canvas
+        y = 42f
+        canvas!!.drawText("ЭЛЕКТРОПРОЕКТ", margin, y, boldPaint.apply { textSize = 9f })
+        canvas!!.drawText(java.time.LocalDate.now().toString(), pageWidth - margin - 72f, y, smallPaint)
+        y += 28f
+        canvas!!.drawText(title, margin, y, headingPaint)
+        y += 14f
+        canvas!!.drawLine(margin, y, pageWidth - margin, y, rulePaint)
+        y += 20f
+    }
+
+    fun closePage() {
+        val active = page ?: return
+        val activeCanvas = canvas ?: return
+        activeCanvas.drawLine(margin, pageHeight - 38f, pageWidth - margin, pageHeight - 38f, rulePaint)
+        activeCanvas.drawText("ЭлектроПроект · Отчёт сформирован автоматически", margin, pageHeight - 23f, smallPaint)
+        activeCanvas.drawText("Стр. " + pageNumber, pageWidth - margin - 38f, pageHeight - 23f, smallPaint)
+        document.finishPage(active)
+        page = null
+        canvas = null
+    }
+
+    fun wrappedLines(text: String, paint: android.graphics.Paint, maxWidth: Float): List<String> {
+        val result = mutableListOf<String>()
+        val words = text.replace('\n', ' ').split(Regex("\\s+")).filter { it.isNotBlank() }
+        var line = ""
+        words.forEach { word ->
+            val candidate = if (line.isEmpty()) word else line + " " + word
+            if (line.isNotEmpty() && paint.measureText(candidate) > maxWidth) {
+                result.add(line)
+                line = word
+            } else {
+                line = candidate
+            }
+        }
+        if (line.isNotEmpty()) result.add(line)
+        return result.ifEmpty { listOf("") }
+    }
+
+    fun paragraph(text: String, paint: android.graphics.Paint = bodyPaint, indent: Float = 0f) {
+        val lineHeight = paint.textSize + 5f
+        wrappedLines(text, paint, contentWidth - indent).forEach { line ->
+            if (y + lineHeight > bottomLimit) {
+                closePage()
+                openPage("Продолжение")
+            }
+            canvas!!.drawText(line, margin + indent, y, paint)
+            y += lineHeight
+        }
+    }
+
+    fun section(title: String) {
+        if (y + 28f > bottomLimit) {
+            closePage()
+            openPage("Продолжение")
+        }
+        y += 5f
+        canvas!!.drawText(title, margin, y, sectionPaint)
+        y += 17f
+    }
+
+    fun table(
+        title: String,
+        headers: List<String>,
+        rows: List<List<String>>,
+        widths: List<Float>
+    ) {
+        require(headers.size == widths.size)
+        require(rows.all { it.size == headers.size })
+        var continued = false
+
+        fun openTablePage() {
+            if (page != null) closePage()
+            openPage(if (continued) title + " — продолжение" else title)
+            continued = true
+            val headerHeight = 26f
+            canvas!!.drawRect(margin, y - 15f, pageWidth - margin, y + 9f, headerFill)
+            var x = margin
+            headers.forEachIndexed { index, text ->
+                canvas!!.drawText(text.take(34), x + 4f, y, smallPaint.apply {
+                    typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD)
+                })
+                x += widths[index]
+            }
+            y += headerHeight
+        }
+
+        if (rows.isEmpty()) {
+            if (page != null) closePage()
+            openPage(title)
+            paragraph("Нет данных для включения в этот раздел.")
+            return
+        }
+
+        openTablePage()
+        rows.forEach { row ->
+            val cellLines = row.mapIndexed { index, value ->
+                wrappedLines(value.ifBlank { "—" }, smallPaint, widths[index] - 8f)
+            }
+            val maxLines = cellLines.maxOfOrNull { it.size } ?: 1
+            val rowHeight = maxLines * 11f + 9f
+            if (y + rowHeight > bottomLimit) openTablePage()
+
+            var x = margin
+            cellLines.forEachIndexed { index, lines ->
+                lines.forEachIndexed { lineIndex, line ->
+                    canvas!!.drawText(line.take(100), x + 4f, y + lineIndex * 11f, smallPaint)
+                }
+                x += widths[index]
+            }
+            y += rowHeight
+            canvas!!.drawLine(margin, y - 4f, pageWidth - margin, y - 4f, rulePaint)
+        }
+    }
+
+    try {
+        openPage("Сводка проекта")
+        val localCableRows = apartment.rooms.sumOf { it.cables.size }
+        val interCableRows = apartment.interRoomCables.size
+        val cableCount = localCableRows + interCableRows
+        val localLength = apartment.rooms.sumOf { room ->
+            room.cables.sumOf { cable ->
+                val from = room.elements.firstOrNull { it.id == cable.fromElementId }
+                val to = room.elements.firstOrNull { it.id == cable.toElementId }
+                if (from == null || to == null) 0.0
+                else cableRouteLength(room, cable, from, to).toDouble()
+            }
+        }
+        val interLength = apartment.interRoomCables.sumOf { it.estimatedLength.toDouble() }
+        val totalLength = (localLength + interLength).toFloat()
+        val pointCount = apartment.rooms.sumOf { it.elements.size }
+        val warnings = panelConnectionWarnings(devices, busConfiguration, panelConnections)
+
+        paragraph("Отчёт по составу электрического щита, плану помещений, кабельным линиям и ручным соединениям.")
+        y += 5f
+        section("Состав проекта")
+        paragraph("Аппаратов в щите: " + devices.size)
+        paragraph("Помещений: " + apartment.rooms.size)
+        paragraph("Электрических точек: " + pointCount)
+        paragraph("Кабельных линий: " + cableCount)
+        paragraph("Общая оценочная / введённая длина трасс: " + totalLength.formatMeters() + " м")
+        paragraph("Ручных соединений щита: " + panelConnections.size)
+        y += 5f
+        section("Помещения")
+        apartment.rooms.forEach { room ->
+            paragraph("• " + room.name + ": " + room.width + " × " + room.height +
+                " м; точек: " + room.elements.size + "; линий: " + room.cables.size)
+        }
+        y += 5f
+        section("Логическая проверка соединений")
+        if (warnings.isEmpty()) {
+            paragraph("По текущим проверкам ссылок и простых конфликтов замечания не найдены.")
+        } else {
+            paragraph("Найдено замечаний: " + warnings.size)
+            warnings.forEach { paragraph("• " + it, smallPaint, 8f) }
+        }
+        y += 5f
+        section("Ограничения отчёта")
+        paragraph("Данные и маркировки перенесены из проекта без независимой проверки паспортов оборудования.")
+        paragraph("Длины трасс являются геометрическими оценками либо значениями, введёнными пользователем; они не учитывают все условия монтажа и технологический запас.")
+        paragraph("Отчёт и логическая проверка не рассчитывают токи короткого замыкания, допустимые токи кабелей, падение напряжения, селективность и соответствие ПУЭ, ГОСТ или местным нормам.")
+        paragraph("Перед закупкой, монтажом и подачей документации проект должен проверить квалифицированный специалист по фактическим условиям и документации изготовителей.")
+
+        val orderedDevices = devices.sortedWith(compareBy<Device> { it.row }.thenBy { it.start })
+        val deviceRows = orderedDevices.mapIndexed { index, device ->
+            listOf(
+                "Q" + (index + 1),
+                device.name,
+                device.type,
+                device.manufacturer + " " + device.model,
+                device.current + " А; " + device.poles + "P; " +
+                    device.curve.ifBlank { "—" } + "; " + device.residual.ifBlank { "—" } + " мА",
+                "Ряд " + (device.row + 1) + "; мод. " + (device.start + 1) +
+                    "–" + (device.start + device.modules)
+            )
+        }
+        table(
+            "Ведомость аппаратов",
+            listOf("Поз.", "Наименование", "Тип", "Производитель / модель", "Параметры", "Положение"),
+            deviceRows,
+            listOf(30f, 92f, 48f, 105f, 128f, 120f)
+        )
+
+        val roomNames = apartment.rooms.associateBy { it.id }
+        val cableRows = mutableListOf<List<String>>()
+        apartment.rooms.forEach { room ->
+            room.cables.forEach { cable ->
+                val from = room.elements.firstOrNull { it.id == cable.fromElementId }
+                val to = room.elements.firstOrNull { it.id == cable.toElementId }
+                val device = devices.firstOrNull { it.id == cable.deviceId }
+                val length = if (from != null && to != null) cableRouteLength(room, cable, from, to) else 0f
+                cableRows.add(
+                    listOf(
+                        cable.groupName,
+                        room.name + ": " + (from?.type ?: "точка?") + " → " + (to?.type ?: "точка?"),
+                        device?.name ?: "не назначен",
+                        cable.cableType,
+                        cable.crossSection,
+                        length.formatMeters()
+                    )
+                )
+            }
+        }
+        apartment.interRoomCables.forEach { cable ->
+            val fromRoom = roomNames[cable.fromRoomId]
+            val toRoom = roomNames[cable.toRoomId]
+            val from = fromRoom?.elements?.firstOrNull { it.id == cable.fromElementId }
+            val to = toRoom?.elements?.firstOrNull { it.id == cable.toElementId }
+            val device = devices.firstOrNull { it.id == cable.deviceId }
+            cableRows.add(
+                listOf(
+                    cable.groupName,
+                    (fromRoom?.name ?: "комната?") + " / " + (from?.type ?: "точка?") +
+                        " → " + (toRoom?.name ?: "комната?") + " / " + (to?.type ?: "точка?"),
+                    device?.name ?: "не назначен",
+                    cable.cableType,
+                    cable.crossSection,
+                    cable.estimatedLength.formatMeters()
+                )
+            )
+        }
+        table(
+            "Кабельный журнал",
+            listOf("Группа", "Маршрут", "Аппарат", "Кабель", "Сечение", "Длина, м"),
+            cableRows,
+            listOf(84f, 143f, 82f, 85f, 55f, 74f)
+        )
+
+        val connectionRows = panelConnections.map { connection ->
+            val fromDevice = devices.firstOrNull { it.id == connection.fromDeviceId }
+            val fromTerminal = terminalLabelFor(fromDevice, connection.fromSide, connection.fromTerminal)
+            val fromName = fromDevice?.let {
+                it.name + " · " + connection.fromSide + " " + fromTerminal
+            } ?: "Аппарат " + connection.fromDeviceId + " отсутствует"
+            val toName = if (connection.toKind == "Шина") {
+                "Шина " + connection.busbar
+            } else {
+                val toDevice = devices.firstOrNull { it.id == connection.toDeviceId }
+                val toTerminal = terminalLabelFor(toDevice, connection.toSide, connection.toTerminal)
+                toDevice?.let {
+                    it.name + " · " + connection.toSide + " " + toTerminal
+                } ?: "Аппарат " + connection.toDeviceId + " отсутствует"
+            }
+            listOf(
+                fromName,
+                toName,
+                connection.conductor,
+                connection.crossSection,
+                connection.label
+            )
+        }
+        table(
+            "Журнал соединений щита",
+            listOf("Откуда", "Куда", "Проводник", "Сечение", "Маркировка"),
+            connectionRows,
+            listOf(148f, 148f, 65f, 72f, 90f)
+        )
+
+        closePage()
+        val output = java.io.ByteArrayOutputStream()
+        document.writeTo(output)
+        return output.toByteArray()
+    } finally {
+        if (page != null) closePage()
+        document.close()
+    }
+}
+
 private data class CatalogTemplate(
     val name: String,
     val type: String,
@@ -821,6 +1142,26 @@ private fun ElectroApp() {
         }
     }
 
+    val pdfReportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val pdf = buildProjectReportPdf(
+                    devices.toList(), apartmentPlan, busConfiguration, panelConnections
+                )
+                context.contentResolver.openOutputStream(uri)?.use { stream ->
+                    stream.write(pdf)
+                    stream.flush()
+                } ?: error("Не удалось открыть PDF-файл для записи")
+            }.onSuccess {
+                message = "PDF-отчёт проекта сформирован"
+            }.onFailure {
+                message = "Ошибка формирования PDF: ${it.message ?: "неизвестная ошибка"}"
+            }
+        }
+    }
+
     fun move(id: Long, row: Int, start: Int): Boolean {
         val index = devices.indexOfFirst { it.id == id }
         if (index < 0) return false
@@ -836,7 +1177,7 @@ private fun ElectroApp() {
                 TopAppBar(title = {
                     Column {
                         Text("ЭлектроПроект", fontWeight = FontWeight.Bold)
-                        Text("Проектирование электрики · v1.8",
+                        Text("Проектирование электрики · v${BuildConfig.VERSION_NAME}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -927,6 +1268,7 @@ private fun ElectroApp() {
                     panelConnections = panelConnections,
                     onChange = { apartmentPlan = it },
                     onExportCableJournal = { cableCsvLauncher.launch("ElektroProekt-cables.csv") },
+                    onExportReport = { pdfReportLauncher.launch("ElektroProekt-report.pdf") },
                     nextCableId = { nextPlanElementId++ }
                 )
                 Page.AI -> AiPage(
@@ -3755,6 +4097,7 @@ private fun SchemePage(
     panelConnections: List<PanelConnection>,
     onChange: (ApartmentPlan) -> Unit,
     onExportCableJournal: () -> Unit,
+    onExportReport: () -> Unit,
     nextCableId: () -> Long
 ) {
     var fromRoomId by remember(apartment.rooms) {
@@ -3792,6 +4135,24 @@ private fun SchemePage(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Документы проекта", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Сформируй единый PDF: сводка, ведомость аппаратов, кабельный журнал и журнал соединений щита.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("${devices.size} аппаратов · ${apartment.rooms.size} комнат")
+                        Text("${apartment.rooms.sumOf { it.cables.size } + apartment.interRoomCables.size} кабельных линий · ${panelConnections.size} соединений",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    Button(onClick = onExportReport) { Text("PDF-отчёт") }
+                }
+            }
+        }
         Apartment3DView(apartment)
         ApartmentOverview(apartment)
         OneLineDiagram(devices, apartment)
