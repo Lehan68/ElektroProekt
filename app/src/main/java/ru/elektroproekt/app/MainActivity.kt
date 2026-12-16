@@ -1196,7 +1196,7 @@ private fun PlanPage(
                         value = roomYText,
                         onValueChange = { roomYText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' || ch == '-' } },
                         modifier = Modifier.weight(1f),
-                        label = { Text("Y · вверх/вниз") },
+                        label = { Text("Y · сверху вниз") },
                         singleLine = true
                     )
                 }
@@ -1828,11 +1828,13 @@ private fun ApartmentOverview(apartment: ApartmentPlan) {
                     val originX = (size.width - usedWidth) / 2f - minX * scale
                     val originY = (size.height - usedHeight) / 2f - minY * scale
 
-                    fun screenPoint(room: RoomPlan, element: PlanElement): Offset =
+                    fun screenPosition(room: RoomPlan, x: Float, y: Float): Offset =
                         Offset(
-                            originX + (room.positionX + element.x * room.width) * scale,
-                            originY + (room.positionY + element.y * room.height) * scale
+                            originX + (room.positionX + x * room.width) * scale,
+                            originY + (room.positionY + y * room.height) * scale
                         )
+                    fun screenPoint(room: RoomPlan, element: PlanElement): Offset =
+                        screenPosition(room, element.x, element.y)
 
                     apartment.interRoomCables.forEach { cable ->
                         val startRoom = rooms.firstOrNull { it.id == cable.fromRoomId }
@@ -1869,6 +1871,22 @@ private fun ApartmentOverview(apartment: ApartmentPlan) {
                             topLeft = Offset(left, top),
                             size = Size(roomWidthPx, roomHeightPx)
                         )
+                        room.cables.forEach { cable ->
+                            val from = room.elements.firstOrNull { it.id == cable.fromElementId }
+                            val to = room.elements.firstOrNull { it.id == cable.toElementId }
+                            if (from != null && to != null) {
+                                val route = listOf(RoutePoint(from.x, from.y)) +
+                                    cable.routePoints + RoutePoint(to.x, to.y)
+                                route.zipWithNext().forEach { (a, b) ->
+                                    drawLine(
+                                        color = Color(0xFF5CA8E8),
+                                        start = screenPosition(room, a.x, a.y),
+                                        end = screenPosition(room, b.x, b.y),
+                                        strokeWidth = 2.5f
+                                    )
+                                }
+                            }
+                        }
                         drawRect(
                             color = Color(0xFF78BFE8),
                             topLeft = Offset(left, top),
@@ -1911,7 +1929,7 @@ private fun ApartmentOverview(apartment: ApartmentPlan) {
                     }
                 }
             }
-            Text("Комнаты расположены по координатам X/Y. Зелёные линии — связи между точками разных комнат. Схема условная, не является исполнительным чертежом трасс.",
+            Text("Синие линии — кабели внутри комнат, зелёные — связи между комнатами. Координаты X/Y задаются в настройках каждой комнаты. Схема условная, не является исполнительным чертежом трасс.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             rooms.forEach { room ->
