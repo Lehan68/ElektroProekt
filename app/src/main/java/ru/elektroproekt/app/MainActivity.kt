@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -1803,6 +1804,259 @@ private fun CableChoice(
 }
 
 
+
+@Composable
+private fun Apartment3DView(apartment: ApartmentPlan) {
+    var cameraAngle by remember { mutableFloatStateOf(35f) }
+    var wallHeight by remember { mutableFloatStateOf(2.7f) }
+    var showWalls by remember { mutableStateOf(true) }
+    val rooms = apartment.rooms
+
+    Card(Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("3D-МОДЕЛЬ КВАРТИРЫ",
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.labelLarge)
+            Text("Изометрический вид по размерам комнат и их координатам X/Y.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Canvas(Modifier.fillMaxWidth().height(330.dp)) {
+                if (rooms.isNotEmpty()) {
+                    val angle = cameraAngle * (Math.PI.toFloat() / 180f)
+                    val cosA = kotlin.math.cos(angle)
+                    val sinA = kotlin.math.sin(angle)
+                    val centerWorldX = rooms.minOf { it.positionX } +
+                        (rooms.maxOf { it.positionX + it.width } - rooms.minOf { it.positionX }) / 2f
+                    val centerWorldY = rooms.minOf { it.positionY } +
+                        (rooms.maxOf { it.positionY + it.height } - rooms.minOf { it.positionY }) / 2f
+
+                    fun rawPoint(x: Float, y: Float, z: Float): Offset {
+                        val dx = x - centerWorldX
+                        val dy = y - centerWorldY
+                        val rx = dx * cosA - dy * sinA
+                        val ry = dx * sinA + dy * cosA
+                        return Offset((rx - ry) * 0.866f, (rx + ry) * 0.5f - z * 0.95f)
+                    }
+
+                    val bounds = buildList {
+                        rooms.forEach { room ->
+                            val x0 = room.positionX
+                            val y0 = room.positionY
+                            val x1 = x0 + room.width
+                            val y1 = y0 + room.height
+                            listOf(
+                                Offset(x0, y0), Offset(x1, y0),
+                                Offset(x1, y1), Offset(x0, y1)
+                            ).forEach { corner ->
+                                add(rawPoint(corner.x, corner.y, 0f))
+                                add(rawPoint(corner.x, corner.y, wallHeight))
+                            }
+                        }
+                    }
+                    val minX = bounds.minOf { it.x }
+                    val maxX = bounds.maxOf { it.x }
+                    val minY = bounds.minOf { it.y }
+                    val maxY = bounds.maxOf { it.y }
+                    val spanX = (maxX - minX).coerceAtLeast(1f)
+                    val spanY = (maxY - minY).coerceAtLeast(1f)
+                    val margin = 26f
+                    val scale = minOf(
+                        (size.width - margin * 2f).coerceAtLeast(1f) / spanX,
+                        (size.height - margin * 2f).coerceAtLeast(1f) / spanY
+                    )
+                    val shiftX = (size.width - spanX * scale) / 2f - minX * scale
+                    val shiftY = (size.height - spanY * scale) / 2f - minY * scale
+
+                    fun project(x: Float, y: Float, z: Float = 0f): Offset {
+                        val p = rawPoint(x, y, z)
+                        return Offset(p.x * scale + shiftX, p.y * scale + shiftY)
+                    }
+
+                    rooms.forEach { room ->
+                        val x0 = room.positionX
+                        val y0 = room.positionY
+                        val x1 = x0 + room.width
+                        val y1 = y0 + room.height
+                        val corners = listOf(
+                            project(x0, y0), project(x1, y0),
+                            project(x1, y1), project(x0, y1)
+                        )
+                        val floor = Path().apply {
+                            moveTo(corners[0].x, corners[0].y)
+                            corners.drop(1).forEach { lineTo(it.x, it.y) }
+                            close()
+                        }
+                        drawPath(floor, Color(0xFF29485F))
+                        drawPath(
+                            floor,
+                            Color(0xFF8CB5D0),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5f)
+                        )
+                    }
+
+                    if (showWalls) {
+                        rooms.forEach { room ->
+                            val x0 = room.positionX
+                            val y0 = room.positionY
+                            val x1 = x0 + room.width
+                            val y1 = y0 + room.height
+                            val corners = listOf(
+                                Offset(x0, y0), Offset(x1, y0),
+                                Offset(x1, y1), Offset(x0, y1)
+                            )
+                            for (i in 0 until 4) {
+                                val a = corners[i]
+                                val b = corners[(i + 1) % 4]
+                                val af = project(a.x, a.y)
+                                val bf = project(b.x, b.y)
+                                val at = project(a.x, a.y, wallHeight)
+                                val bt = project(b.x, b.y, wallHeight)
+                                val wall = Path().apply {
+                                    moveTo(af.x, af.y)
+                                    lineTo(bf.x, bf.y)
+                                    lineTo(bt.x, bt.y)
+                                    lineTo(at.x, at.y)
+                                    close()
+                                }
+                                drawPath(wall, Color(0xFF64849B).copy(alpha = 0.72f))
+                                drawPath(
+                                    wall,
+                                    Color(0xFFA8C5D8).copy(alpha = 0.85f),
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.2f)
+                                )
+                            }
+                        }
+                    }
+
+                    rooms.forEach { room ->
+                        room.cables.forEach { cable ->
+                            val from = room.elements.firstOrNull { it.id == cable.fromElementId }
+                            val to = room.elements.firstOrNull { it.id == cable.toElementId }
+                            if (from != null && to != null) {
+                                val route = listOf(RoutePoint(from.x, from.y)) +
+                                    cable.routePoints + RoutePoint(to.x, to.y)
+                                route.zipWithNext().forEach { (a, b) ->
+                                    drawLine(
+                                        color = Color(0xFF55B9F0),
+                                        start = project(room.positionX + a.x * room.width,
+                                            room.positionY + a.y * room.height, 0.12f),
+                                        end = project(room.positionX + b.x * room.width,
+                                            room.positionY + b.y * room.height, 0.12f),
+                                        strokeWidth = 3.2f
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    apartment.interRoomCables.forEach { cable ->
+                        val fromRoom = rooms.firstOrNull { it.id == cable.fromRoomId }
+                        val toRoom = rooms.firstOrNull { it.id == cable.toRoomId }
+                        val from = fromRoom?.elements?.firstOrNull { it.id == cable.fromElementId }
+                        val to = toRoom?.elements?.firstOrNull { it.id == cable.toElementId }
+                        if (fromRoom != null && toRoom != null && from != null && to != null) {
+                            val sx = fromRoom.positionX + from.x * fromRoom.width
+                            val sy = fromRoom.positionY + from.y * fromRoom.height
+                            val ex = toRoom.positionX + to.x * toRoom.width
+                            val ey = toRoom.positionY + to.y * toRoom.height
+                            val color = if (cable.routeKind.contains("Стояк", ignoreCase = true))
+                                Color(0xFFFFB35C) else Color(0xFF66D7A5)
+                            if (cable.routeKind.contains("Стояк", ignoreCase = true)) {
+                                val z = wallHeight * 0.85f
+                                val startFloor = project(sx, sy, 0.12f)
+                                val startTop = project(sx, sy, z)
+                                val endTop = project(ex, ey, z)
+                                val endFloor = project(ex, ey, 0.12f)
+                                drawLine(color, startFloor, startTop, 4f)
+                                drawLine(color, startTop, endTop, 4f)
+                                drawLine(color, endTop, endFloor, 4f)
+                            } else {
+                                val elbowX = ex
+                                val elbowY = sy
+                                val p1 = project(sx, sy, 0.16f)
+                                val p2 = project(elbowX, elbowY, 0.16f)
+                                val p3 = project(ex, ey, 0.16f)
+                                drawLine(color, p1, p2, 3.6f)
+                                drawLine(color, p2, p3, 3.6f)
+                            }
+                        }
+                    }
+
+                    rooms.forEach { room ->
+                        room.elements.forEach { element ->
+                            val wx = room.positionX + element.x * room.width
+                            val wy = room.positionY + element.y * room.height
+                            val point = project(wx, wy, 0.2f)
+                            val color = when (element.type) {
+                                "Розетка" -> Color(0xFF52C7F4)
+                                "Выключатель" -> Color(0xFFFFC45B)
+                                "Светильник" -> Color(0xFFFFE58A)
+                                "Дверь" -> Color(0xFFFFA65B)
+                                "Окно" -> Color(0xFF72D7F2)
+                                else -> Color(0xFF9CE2B8)
+                            }
+                            if (element.type == "Дверь" || element.type == "Окно") {
+                                drawLine(color, point + Offset(-7f, 0f), point + Offset(7f, 0f), 5f)
+                            } else {
+                                drawCircle(color, 6f, point)
+                                drawCircle(
+                                    Color.White,
+                                    6f,
+                                    point,
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.2f)
+                                )
+                            }
+                        }
+                        val labelPoint = project(
+                            room.positionX + room.width / 2f,
+                            room.positionY + room.height / 2f,
+                            0.28f
+                        )
+                        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                            color = android.graphics.Color.WHITE
+                            textSize = 13f
+                            typeface = android.graphics.Typeface.create(
+                                android.graphics.Typeface.DEFAULT,
+                                android.graphics.Typeface.BOLD
+                            )
+                            textAlign = android.graphics.Paint.Align.CENTER
+                        }
+                        drawContext.canvas.nativeCanvas.drawText(
+                            room.name.take(16),
+                            labelPoint.x,
+                            labelPoint.y,
+                            paint
+                        )
+                    }
+                }
+            }
+
+            Text("Поворот камеры · ${cameraAngle.roundToInt()}°")
+            Slider(
+                value = cameraAngle,
+                onValueChange = { cameraAngle = it },
+                valueRange = 0f..360f
+            )
+            Text("Условная высота стен · ${wallHeight} м")
+            Slider(
+                value = wallHeight,
+                onValueChange = { wallHeight = it },
+                valueRange = 2.2f..3.5f
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = showWalls, onCheckedChange = { showWalls = it })
+                Text("Показывать стены")
+            }
+            Text("Синие — линии внутри комнат, зелёные — межкомнатные, оранжевые — стояки. Высота стен задаётся только для визуализации; конструкция, толщина стен и проёмы пока условные.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
 @Composable
 private fun ApartmentOverview(apartment: ApartmentPlan) {
     val rooms = apartment.rooms
@@ -2178,6 +2432,7 @@ private fun SchemePage(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        Apartment3DView(apartment)
         ApartmentOverview(apartment)
         OneLineDiagram(devices, apartment)
         Text("ВЕДОМОСТЬ АППАРАТОВ", color = MaterialTheme.colorScheme.primary,
