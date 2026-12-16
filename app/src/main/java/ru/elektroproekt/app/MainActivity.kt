@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -87,6 +88,8 @@ private data class RoomPlan(
     val name: String = "Комната 1",
     val width: Float = 4.2f,
     val height: Float = 3.6f,
+    val positionX: Float = 0f,
+    val positionY: Float = 0f,
     val elements: List<PlanElement> = emptyList(),
     val cables: List<PlanCable> = emptyList()
 )
@@ -149,6 +152,8 @@ private fun roomToJson(room: RoomPlan) = JSONObject().apply {
     put("name", room.name)
     put("width", room.width)
     put("height", room.height)
+    put("positionX", room.positionX)
+    put("positionY", room.positionY)
     val items = JSONArray()
     room.elements.forEach { element ->
         items.put(JSONObject().apply {
@@ -192,6 +197,8 @@ private fun parseRoom(root: JSONObject, index: Int): RoomPlan {
         name = root.optString("name", "Комната ${index + 1}").ifBlank { "Комната ${index + 1}" },
         width = root.optDouble("width", 4.2).toFloat().coerceIn(1f, 30f),
         height = root.optDouble("height", 3.6).toFloat().coerceIn(1f, 30f),
+        positionX = root.optDouble("positionX", (index % 2) * 5.2).toFloat().coerceIn(-100f, 100f),
+        positionY = root.optDouble("positionY", (index / 2) * 4.6).toFloat().coerceIn(-100f, 100f),
         elements = buildList {
             for (i in 0 until elements.length()) {
                 val item = elements.optJSONObject(i) ?: continue
@@ -1018,6 +1025,8 @@ private fun PlanPage(
     var roomName by remember(plan.id, plan.name) { mutableStateOf(plan.name) }
     var widthText by remember(plan.id, plan.width) { mutableStateOf(plan.width.toString()) }
     var heightText by remember(plan.id, plan.height) { mutableStateOf(plan.height.toString()) }
+    var roomXText by remember(plan.id, plan.positionX) { mutableStateOf(plan.positionX.toString()) }
+    var roomYText by remember(plan.id, plan.positionY) { mutableStateOf(plan.positionY.toString()) }
     var cableGroupName by remember(plan.id) { mutableStateOf("Группа 1") }
     var cableType by remember(plan.id) { mutableStateOf("ВВГнг(А)-LS") }
     var crossSection by remember(plan.id) { mutableStateOf("3×2.5 мм²") }
@@ -1097,7 +1106,13 @@ private fun PlanPage(
                     Button(
                         onClick = {
                             val id = nextRoomId()
-                            val room = RoomPlan(id = id, name = "Комната ${apartment.rooms.size + 1}")
+                            val nextX = (apartment.rooms.maxOfOrNull { it.positionX + it.width } ?: 0f) + 1f
+                            val room = RoomPlan(
+                                id = id,
+                                name = "Комната ${apartment.rooms.size + 1}",
+                                positionX = nextX,
+                                positionY = 0f
+                            )
                             onChange(apartment.copy(
                                 rooms = apartment.rooms + room,
                                 selectedRoomId = id
@@ -1167,6 +1182,38 @@ private fun PlanPage(
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("Применить размеры") }
+                Divider()
+                Text("Положение комнаты на общем плане, метры от условного начала")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = roomXText,
+                        onValueChange = { roomXText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' || ch == '-' } },
+                        modifier = Modifier.weight(1f),
+                        label = { Text("X · влево/вправо") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = roomYText,
+                        onValueChange = { roomYText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' || ch == '-' } },
+                        modifier = Modifier.weight(1f),
+                        label = { Text("Y · вверх/вниз") },
+                        singleLine = true
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        val x = roomXText.replace(',', '.').toFloatOrNull()
+                        val y = roomYText.replace(',', '.').toFloatOrNull()
+                        if (x != null && y != null && x.isFinite() && y.isFinite() &&
+                            x in -100f..100f && y in -100f..100f) {
+                            updateRoom(plan.copy(positionX = x, positionY = y))
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Сохранить положение комнаты") }
+                Text("Новые комнаты добавляются справа. Координаты можно менять, чтобы разложить их на схеме.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
@@ -1755,6 +1802,127 @@ private fun CableChoice(
     }
 }
 
+
+@Composable
+private fun ApartmentOverview(apartment: ApartmentPlan) {
+    val rooms = apartment.rooms
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("ОБЩИЙ ПЛАН КВАРТИРЫ", color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.labelLarge)
+            Canvas(Modifier.fillMaxWidth().height(250.dp)) {
+                if (rooms.isNotEmpty()) {
+                    val minX = rooms.minOf { it.positionX }
+                    val minY = rooms.minOf { it.positionY }
+                    val maxX = rooms.maxOf { it.positionX + it.width }
+                    val maxY = rooms.maxOf { it.positionY + it.height }
+                    val spanX = (maxX - minX).coerceAtLeast(1f)
+                    val spanY = (maxY - minY).coerceAtLeast(1f)
+                    val margin = 30f
+                    val scale = minOf(
+                        (size.width - margin * 2f).coerceAtLeast(1f) / spanX,
+                        (size.height - margin * 2f).coerceAtLeast(1f) / spanY
+                    )
+                    val usedWidth = spanX * scale
+                    val usedHeight = spanY * scale
+                    val originX = (size.width - usedWidth) / 2f - minX * scale
+                    val originY = (size.height - usedHeight) / 2f - minY * scale
+
+                    fun screenPoint(room: RoomPlan, element: PlanElement): Offset =
+                        Offset(
+                            originX + (room.positionX + element.x * room.width) * scale,
+                            originY + (room.positionY + element.y * room.height) * scale
+                        )
+
+                    apartment.interRoomCables.forEach { cable ->
+                        val startRoom = rooms.firstOrNull { it.id == cable.fromRoomId }
+                        val endRoom = rooms.firstOrNull { it.id == cable.toRoomId }
+                        val startElement = startRoom?.elements?.firstOrNull { it.id == cable.fromElementId }
+                        val endElement = endRoom?.elements?.firstOrNull { it.id == cable.toElementId }
+                        if (startRoom != null && endRoom != null &&
+                            startElement != null && endElement != null) {
+                            val start = screenPoint(startRoom, startElement)
+                            val end = screenPoint(endRoom, endElement)
+                            val elbow = Offset(end.x, start.y)
+                            drawLine(
+                                color = Color(0xFF57D6A4),
+                                start = start,
+                                end = elbow,
+                                strokeWidth = 4f
+                            )
+                            drawLine(
+                                color = Color(0xFF57D6A4),
+                                start = elbow,
+                                end = end,
+                                strokeWidth = 4f
+                            )
+                        }
+                    }
+
+                    rooms.forEach { room ->
+                        val left = originX + room.positionX * scale
+                        val top = originY + room.positionY * scale
+                        val roomWidthPx = room.width * scale
+                        val roomHeightPx = room.height * scale
+                        drawRect(
+                            color = Color(0xFF20394C),
+                            topLeft = Offset(left, top),
+                            size = Size(roomWidthPx, roomHeightPx)
+                        )
+                        drawRect(
+                            color = Color(0xFF78BFE8),
+                            topLeft = Offset(left, top),
+                            size = Size(roomWidthPx, roomHeightPx),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3f)
+                        )
+                        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                            color = android.graphics.Color.WHITE
+                            textSize = 15f
+                            typeface = android.graphics.Typeface.create(
+                                android.graphics.Typeface.DEFAULT,
+                                android.graphics.Typeface.BOLD
+                            )
+                        }
+                        drawContext.canvas.nativeCanvas.drawText(
+                            room.name.take(18),
+                            left + 6f,
+                            top + 18f.coerceAtMost(roomHeightPx - 3f).coerceAtLeast(12f),
+                            paint
+                        )
+                        room.elements.forEach { element ->
+                            val point = screenPoint(room, element)
+                            drawCircle(
+                                color = when (element.type) {
+                                    "Розетка" -> Color(0xFF65C8F0)
+                                    "Выключатель" -> Color(0xFFFFC45B)
+                                    "Светильник" -> Color(0xFFFFE58A)
+                                    else -> Color(0xFFB4E6C7)
+                                },
+                                radius = 4.5f,
+                                center = point
+                            )
+                            drawCircle(
+                                color = Color.White,
+                                radius = 4.5f,
+                                center = point,
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.2f)
+                            )
+                        }
+                    }
+                }
+            }
+            Text("Комнаты расположены по координатам X/Y. Зелёные линии — связи между точками разных комнат. Схема условная, не является исполнительным чертежом трасс.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            rooms.forEach { room ->
+                Text("\${room.name}: X=\${room.positionX} м, Y=\${room.positionY} м · \${room.width} × \${room.height} м",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
 @Composable
 private fun SchemePage(
     modifier: Modifier,
@@ -1799,6 +1967,7 @@ private fun SchemePage(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        ApartmentOverview(apartment)
         Text("ВЕДОМОСТЬ АППАРАТОВ", color = MaterialTheme.colorScheme.primary,
             style = MaterialTheme.typography.labelLarge)
         devices.sortedWith(compareBy<Device> { it.row }.thenBy { it.start }).forEachIndexed { i, d ->
