@@ -812,7 +812,7 @@ private fun PlanPage(
                 .pointerInput(selected, plan.width, plan.height) {
                     detectTapGestures { point ->
                         val rect = calculateRoomRect(
-                            size.width, size.height, plan.width, plan.height
+                            size.width.toFloat(), size.height.toFloat(), plan.width, plan.height
                         )
                         val x = ((point.x - rect.left) / rect.width).coerceIn(0f, 1f)
                         val y = ((point.y - rect.top) / rect.height).coerceIn(0f, 1f)
