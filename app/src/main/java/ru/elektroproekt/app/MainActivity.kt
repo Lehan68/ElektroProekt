@@ -835,7 +835,7 @@ private fun ElectroApp() {
                 TopAppBar(title = {
                     Column {
                         Text("ЭлектроПроект", fontWeight = FontWeight.Bold)
-                        Text("Проектирование электрики · v1.7",
+                        Text("Проектирование электрики · v1.8",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -2619,7 +2619,6 @@ private fun panelConnectionJournalCsv(
             to?.let { "Q${it.id} · ${it.name}" } ?: "Аппарат не найден"
         }
         val destinationSide = if (connection.toKind == "Аппарат") connection.toSide else ""
-        val destinationTerminal = if (connection.toKind == "Аппарат") connection.toTerminal.toString() else ""
         val ownWarnings = warnings.filter { it.startsWith("Соединение #${connection.id}:") }
             .joinToString(" | ")
         rows.add(listOf(
