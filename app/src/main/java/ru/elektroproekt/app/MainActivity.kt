@@ -2882,14 +2882,15 @@ private fun terminalCountFor(device: Device): Int {
 private fun Panel3DPreview(
     devices: List<Device>,
     busConfiguration: BusConfiguration,
-    onBusConfigurationChange: (BusConfiguration) -> Unit
+    onBusConfigurationChange: (BusConfiguration) -> Unit,
+    connections: List<PanelConnection>
 ) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Text("3D-МОДЕЛЬ ЭЛЕКТРОЩИТА",
                 color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.labelLarge)
-            Text("Аппараты различаются по типу и числу полюсов. Верхние и нижние клеммы показаны для каждого полюса.",
+            Text("Аппараты различаются по типу и числу полюсов. Верхние и нижние клеммы показаны для каждого полюса; заданные вручную проводники соединяют выбранные клеммы и шины.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Canvas(Modifier.fillMaxWidth().height(300.dp)
@@ -3056,6 +3057,58 @@ private fun Panel3DPreview(
                     }
                 }
 
+
+                fun terminalPoint(deviceId: Long, side: String, terminal: Int): Offset? {
+                    val device = devices.firstOrNull { it.id == deviceId } ?: return null
+                    val y = rowYs.getOrNull(device.row) ?: return null
+                    val poleCount = terminalCountFor(device)
+                    if (terminal !in 1..poleCount) return null
+                    val x = innerLeft + device.start * moduleWidth
+                    val width = moduleWidth * device.modules - 1.5f * unit
+                    val inset = minOf(6f * unit, width * 0.18f)
+                    val span = (width - inset * 2f).coerceAtLeast(0f)
+                    val terminalX = if (poleCount == 1) x + width / 2f
+                        else x + inset + span * (terminal - 1) / (poleCount - 1).toFloat()
+                    val terminalY = if (side == "Верх") y + 3.5f * unit else y + 40.5f * unit
+                    return Offset(terminalX, terminalY)
+                }
+
+                connections.forEach { connection ->
+                    val startPoint = terminalPoint(
+                        connection.fromDeviceId, connection.fromSide, connection.fromTerminal
+                    )
+                    val endPoint = if (connection.toKind == "Шина") {
+                        val barIndex = enabledBusbars.indexOfFirst { it.first == connection.busbar }
+                        if (barIndex < 0) null
+                        else Offset(
+                            innerLeft + innerWidth * 0.72f,
+                            busStartY + barIndex * 17f * unit
+                        )
+                    } else {
+                        terminalPoint(
+                            connection.toDeviceId, connection.toSide, connection.toTerminal
+                        )
+                    }
+                    if (startPoint != null && endPoint != null) {
+                        val midX = (startPoint.x + endPoint.x) / 2f
+                        val points = listOf(
+                            startPoint,
+                            Offset(midX, startPoint.y),
+                            Offset(midX, endPoint.y),
+                            endPoint
+                        )
+                        val wireColor = Color(conductorColorKey(connection.conductor))
+                        points.zipWithNext().forEach { (a, b) ->
+                            drawLine(Color.Black.copy(alpha = 0.58f), a, b, 5.2f * unit)
+                            drawLine(wireColor, a, b, 2.5f * unit)
+                        }
+                        drawCircle(Color(0xFF0A1118), 4.1f * unit, startPoint)
+                        drawCircle(wireColor, 2.6f * unit, startPoint)
+                        drawCircle(Color(0xFF0A1118), 4.1f * unit, endPoint)
+                        drawCircle(wireColor, 2.6f * unit, endPoint)
+                    }
+                }
+
                 val headerPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                     color = android.graphics.Color.rgb(215, 229, 237)
                     textSize = 10f * unit
@@ -3098,7 +3151,7 @@ private fun Panel3DPreview(
                 )
                 Text("PEN", style = MaterialTheme.typography.bodyMedium)
             }
-            Text("Клеммы и шины показаны как визуальная модель по введённым параметрам. Электрические соединения между клеммами и шинами пока не задаются и автоматически не создаются. Это не схема подключения и не проверка соответствия ПУЭ/ГОСТ.",
+            Text("Цветные линии — вручную заданные связи между выбранными клеммами аппаратов и шинами. Координаты клемм схематические; модель не учитывает внутреннюю конструкцию конкретного изделия, допустимость нескольких проводников в зажиме, электрические параметры и соответствие ПУЭ/ГОСТ.",
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall)
         }
