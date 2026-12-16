@@ -865,6 +865,8 @@ private fun ElectroApp() {
                 )
                 Page.SCHEME -> SchemePage(
                     Modifier.padding(padding), devices, apartmentPlan,
+                    busConfiguration = busConfiguration,
+                    panelConnections = panelConnections,
                     onChange = { apartmentPlan = it },
                     onExportCableJournal = { cableCsvLauncher.launch("ElektroProekt-cables.csv") },
                     nextCableId = { nextPlanElementId++ }
@@ -3491,11 +3493,81 @@ private fun OneLineDiagram(devices: List<Device>, apartment: ApartmentPlan) {
     }
 }
 
+
+@Composable
+private fun PanelConnectionSchedule(
+    devices: List<Device>,
+    busConfiguration: BusConfiguration,
+    connections: List<PanelConnection>
+) {
+    val warnings = panelConnectionWarnings(devices, busConfiguration, connections)
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Text("СХЕМА СОЕДИНЕНИЙ ЭЛЕКТРОЩИТА",
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.labelLarge)
+            Text("Соединений: ${connections.size} · проводники L / N / PE / PEN",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (connections.isEmpty()) {
+                Text("Ручные соединения ещё не созданы. Добавь их на вкладке «Щит».",
+                    style = MaterialTheme.typography.bodySmall)
+            } else {
+                connections.forEach { connection ->
+                    val from = devices.firstOrNull { it.id == connection.fromDeviceId }
+                    val to = devices.firstOrNull { it.id == connection.toDeviceId }
+                    val destination = if (connection.toKind == "Шина") {
+                        "Шина ${connection.busbar}"
+                    } else {
+                        "Q${connection.toDeviceId} · ${to?.name ?: "не найден"} · ${connection.toSide.lowercase()} · клемма ${connection.toTerminal}"
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(12.dp).background(
+                            Color(conductorColorKey(connection.conductor)),
+                            RoundedCornerShape(3.dp)
+                        ))
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(connection.label.ifBlank { "Проводник ${connection.conductor}" },
+                                fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Q${connection.fromDeviceId} · ${from?.name ?: "не найден"} · ${connection.fromSide.lowercase()} · клемма ${connection.fromTerminal}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Text("→ $destination",
+                                style = MaterialTheme.typography.bodySmall)
+                            Text("${connection.crossSection}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Divider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+            }
+            if (warnings.isNotEmpty()) {
+                Text("Замечания: ${warnings.size}",
+                    color = MaterialTheme.colorScheme.error,
+                    fontWeight = FontWeight.SemiBold)
+                warnings.forEach { warning ->
+                    Text("• $warning", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error)
+                }
+            } else if (connections.isNotEmpty()) {
+                Text("Логическая проверка ссылок завершена без ошибок. Схема не подтверждает электрическую безопасность и допустимость выбранных соединений.",
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
 @Composable
 private fun SchemePage(
     modifier: Modifier,
     devices: List<Device>,
     apartment: ApartmentPlan,
+    busConfiguration: BusConfiguration,
+    panelConnections: List<PanelConnection>,
     onChange: (ApartmentPlan) -> Unit,
     onExportCableJournal: () -> Unit,
     nextCableId: () -> Long
@@ -3538,6 +3610,7 @@ private fun SchemePage(
         Apartment3DView(apartment)
         ApartmentOverview(apartment)
         OneLineDiagram(devices, apartment)
+        PanelConnectionSchedule(devices, busConfiguration, panelConnections)
         Text("ВЕДОМОСТЬ АППАРАТОВ", color = MaterialTheme.colorScheme.primary,
             style = MaterialTheme.typography.labelLarge)
         devices.sortedWith(compareBy<Device> { it.row }.thenBy { it.start }).forEachIndexed { i, d ->
