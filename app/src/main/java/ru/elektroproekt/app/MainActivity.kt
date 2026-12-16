@@ -451,6 +451,23 @@ private fun ElectroApp() {
         }
     }
 
+    val cableCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val csv = cableJournalCsv(apartmentPlan, devices.toList())
+                context.contentResolver.openOutputStream(uri)?.use { stream ->
+                    stream.write(csv.toByteArray(Charsets.UTF_8))
+                } ?: error("Не удалось открыть файл для записи")
+            }.onSuccess {
+                message = "Кабельный журнал экспортирован в CSV"
+            }.onFailure {
+                message = "Ошибка экспорта CSV: ${it.message ?: "неизвестная ошибка"}"
+            }
+        }
+    }
+
     fun move(id: Long, row: Int, start: Int): Boolean {
         val index = devices.indexOfFirst { it.id == id }
         if (index < 0) return false
@@ -466,7 +483,7 @@ private fun ElectroApp() {
                 TopAppBar(title = {
                     Column {
                         Text("ЭлектроПроект", fontWeight = FontWeight.Bold)
-                        Text("Проектирование электрики · v0.6",
+                        Text("Проектирование электрики · v0.8",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -538,7 +555,7 @@ private fun ElectroApp() {
                     onImport = { importLauncher.launch(arrayOf("application/json", "text/json", "text/plain")) },
                     message = message
                 )
-                Page.SCHEME -> SchemePage(Modifier.padding(padding), devices)
+                Page.SCHEME -> SchemePage(Modifier.padding(padding), devices, apartmentPlan, onExportCableJournal = { cableCsvLauncher.launch("ElektroProekt-cables.csv") })
                 Page.AI -> AiPage(Modifier.padding(padding))
             }
         }
@@ -1567,11 +1584,57 @@ private fun cableRouteLength(
 private fun Float.formatMeters(): String =
     String.format(java.util.Locale.US, "%.2f", this)
 
+private fun cableJournalCsv(apartment: ApartmentPlan, devices: List<Device>): String {
+    val rows = mutableListOf(
+        listOf("Комната", "Группа", "Начальная точка", "Конечная точка",
+            "Тип/марка кабеля", "Сечение", "Аппарат щита", "Оценочная длина, м")
+    )
+    apartment.rooms.forEach { room ->
+        room.cables.forEach { cable ->
+            val from = room.elements.firstOrNull { it.id == cable.fromElementId }
+            val to = room.elements.firstOrNull { it.id == cable.toElementId }
+            val length = if (from != null && to != null)
+                cableRouteLength(room, cable, from, to).formatMeters() else "0.00"
+            val apparatus = devices.firstOrNull { it.id == cable.deviceId }
+                ?.let { "Q${it.id} · ${it.name}" } ?: ""
+            rows.add(listOf(
+                room.name,
+                cable.groupName,
+                from?.type ?: "Точка не найдена",
+                to?.type ?: "Точка не найдена",
+                cable.cableType,
+                cable.crossSection,
+                apparatus,
+                length
+            ))
+        }
+    }
+    fun escapeCell(value: String): String = "\"" + value.replace("\"", "\"\"") + "\""
+    return "\uFEFF" + rows.joinToString("\r\n") { row ->
+        row.joinToString(";") { escapeCell(it) }
+    }
+}
+
 
 @Composable
-private fun SchemePage(modifier: Modifier, devices: List<Device>) {
-    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+private fun SchemePage(
+    modifier: Modifier,
+    devices: List<Device>,
+    apartment: ApartmentPlan,
+    onExportCableJournal: () -> Unit
+) {
+    val cableRows = apartment.rooms.flatMap { room -> room.cables.map { room to it } }
+    fun rowLength(room: RoomPlan, cable: PlanCable): Float {
+        val from = room.elements.firstOrNull { it.id == cable.fromElementId }
+        val to = room.elements.firstOrNull { it.id == cable.toElementId }
+        return if (from != null && to != null) cableRouteLength(room, cable, from, to) else 0f
+    }
+    val totalCableLength = cableRows.sumOf { (room, cable) -> rowLength(room, cable).toDouble() }
+
+    Column(
+        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
         Text("ВЕДОМОСТЬ АППАРАТОВ", color = MaterialTheme.colorScheme.primary,
             style = MaterialTheme.typography.labelLarge)
         devices.sortedWith(compareBy<Device> { it.row }.thenBy { it.start }).forEachIndexed { i, d ->
@@ -1589,7 +1652,62 @@ private fun SchemePage(modifier: Modifier, devices: List<Device>) {
                 }
             }
         }
-        Text("Это ведомость оборудования, а не проверенная однолинейная схема. Соединения и электрические проверки не подключены.",
+
+        Divider()
+        Text("КАБЕЛЬНЫЙ ЖУРНАЛ ПО КВАРТИРЕ", color = MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.labelLarge)
+        Text("Линий: ${cableRows.size} · Ориентировочная длина: ${totalCableLength.toFloat().formatMeters()} м",
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Button(
+            onClick = onExportCableJournal,
+            enabled = cableRows.isNotEmpty(),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Экспорт кабельного журнала в CSV")
+        }
+        Text("CSV открывается в Excel и других табличных редакторах. В файл входят комнаты, группы, точки, тип и сечение кабеля, аппарат щита и оценочная длина.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+        if (cableRows.isEmpty()) {
+            Text("Кабельных линий пока нет. Добавь их на вкладке «План» — здесь появится общий журнал.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            apartment.rooms.filter { it.cables.isNotEmpty() }.forEach { room ->
+                Text("${room.name} · ${room.cables.size} линий",
+                    style = MaterialTheme.typography.titleMedium)
+                room.cables.forEach { cable ->
+                    val from = room.elements.firstOrNull { it.id == cable.fromElementId }
+                    val to = room.elements.firstOrNull { it.id == cable.toElementId }
+                    val linkedDevice = devices.firstOrNull { it.id == cable.deviceId }
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(cable.groupName, fontWeight = FontWeight.SemiBold)
+                            Text("${from?.type ?: "Точка не найдена"} → ${to?.type ?: "Точка не найдена"} · ${rowLength(room, cable).formatMeters()} м",
+                                style = MaterialTheme.typography.bodySmall)
+                            Text("${cable.cableType} · ${cable.crossSection}",
+                                style = MaterialTheme.typography.labelMedium)
+                            Text("Аппарат: ${linkedDevice?.let { "Q${it.id} · ${it.name}" } ?: "не назначен"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+
+            Text("СВОДКА ПО ТИПУ И СЕЧЕНИЮ", color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.labelLarge)
+            cableRows.groupBy { (_, cable) -> "${cable.cableType} · ${cable.crossSection}" }
+                .toSortedMap()
+                .forEach { (description, entries) ->
+                    val groupLength = entries.sumOf { (room, cable) -> rowLength(room, cable).toDouble() }
+                    Text("$description — ${entries.size} линий · ${groupLength.toFloat().formatMeters()} м",
+                        style = MaterialTheme.typography.bodyMedium)
+                }
+        }
+
+        Text("Это ведомости проекта, а не проверенная однолинейная схема. Длина — оценка по нарисованным маршрутам внутри комнат; не учитываются вертикальные участки, запас, обход препятствий и реальные условия прокладки. Сечение и марка не проверяются на допустимый ток, падение напряжения или защиту. Перед покупкой и монтажом требуется инженерная проверка.",
             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
     }
 }
