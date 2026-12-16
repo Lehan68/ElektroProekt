@@ -2540,16 +2540,16 @@ private fun panelConnectionJournalCsv(
     val warnings = panelConnectionWarnings(devices, busConfiguration, connections)
     connections.forEachIndexed { index, connection ->
         val from = devices.firstOrNull { it.id == connection.fromDeviceId }
-        val fromName = from?.let { "Q\${it.id} · \${it.name}" } ?: "Аппарат не найден"
+        val fromName = from?.let { "Q${it.id} · ${it.name}" } ?: "Аппарат не найден"
         val destination = if (connection.toKind == "Шина") {
-            "Шина \${connection.busbar}"
+            "Шина ${connection.busbar}"
         } else {
             val to = devices.firstOrNull { it.id == connection.toDeviceId }
-            to?.let { "Q\${it.id} · \${it.name}" } ?: "Аппарат не найден"
+            to?.let { "Q${it.id} · ${it.name}" } ?: "Аппарат не найден"
         }
         val destinationSide = if (connection.toKind == "Аппарат") connection.toSide else ""
         val destinationTerminal = if (connection.toKind == "Аппарат") connection.toTerminal.toString() else ""
-        val ownWarnings = warnings.filter { it.startsWith("Соединение #\${connection.id}:") }
+        val ownWarnings = warnings.filter { it.startsWith("Соединение #${connection.id}:") }
             .joinToString(" | ")
         rows.add(listOf(
             (index + 1).toString(),
@@ -2559,7 +2559,7 @@ private fun panelConnectionJournalCsv(
             connection.fromSide,
             connection.fromTerminal.toString(),
             if (connection.toKind == "Аппарат")
-                "$destination · \${destinationSide.lowercase()} · клемма $destinationTerminal"
+                "$destination · ${destinationSide.lowercase()} · клемма $destinationTerminal"
             else destination,
             connection.conductor,
             connection.crossSection,
