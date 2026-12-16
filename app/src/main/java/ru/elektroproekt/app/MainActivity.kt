@@ -723,6 +723,7 @@ private fun loadProjectLibrary(context: Context): List<SavedProject> {
     )
     val projects = listOf(migrated)
     saveProjectLibrary(context, projects)
+    ChatGptPlanClient.migrateLegacyHistoryToProject(context, migrated.id)
     prefs.edit().putString(KEY_ACTIVE_PROJECT_ID, migrated.id).apply()
     return projects
 }
