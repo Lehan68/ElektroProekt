@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -68,9 +70,21 @@ private data class PlanElement(
 )
 
 private data class RoomPlan(
+    val id: Long = 1L,
+    val name: String = "Комната 1",
     val width: Float = 4.2f,
     val height: Float = 3.6f,
     val elements: List<PlanElement> = emptyList()
+)
+
+private data class ApartmentPlan(
+    val rooms: List<RoomPlan> = listOf(RoomPlan()),
+    val selectedRoomId: Long = 1L
+)
+
+private data class ImportedProject(
+    val devices: List<Device>,
+    val apartment: ApartmentPlan
 )
 
 private data class RoomRect(
@@ -101,35 +115,14 @@ private fun calculateRoomRect(
     )
 }
 
-private fun loadRoomPlan(context: Context): RoomPlan {
-    val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        .getString(KEY_ROOM_PLAN, null) ?: return RoomPlan()
-    return runCatching {
-        val root = JSONObject(raw)
-        val elements = root.optJSONArray("elements") ?: JSONArray()
-        RoomPlan(
-            width = root.optDouble("width", 4.2).toFloat().coerceIn(1f, 30f),
-            height = root.optDouble("height", 3.6).toFloat().coerceIn(1f, 30f),
-            elements = buildList {
-                for (i in 0 until elements.length()) {
-                    val item = elements.getJSONObject(i)
-                    add(PlanElement(
-                        id = item.optLong("id", i.toLong() + 1),
-                        x = item.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f),
-                        y = item.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f),
-                        type = item.optString("type", "Розетка"),
-                        wall = item.optString("wall", "")
-                    ))
-                }
-            }
-        )
-    }.getOrElse { RoomPlan() }
-}
-
-private fun saveRoomPlan(context: Context, plan: RoomPlan) {
-    val elements = JSONArray()
-    plan.elements.forEach { element ->
-        elements.put(JSONObject().apply {
+private fun roomToJson(room: RoomPlan) = JSONObject().apply {
+    put("id", room.id)
+    put("name", room.name)
+    put("width", room.width)
+    put("height", room.height)
+    val items = JSONArray()
+    room.elements.forEach { element ->
+        items.put(JSONObject().apply {
             put("id", element.id)
             put("x", element.x)
             put("y", element.y)
@@ -137,14 +130,134 @@ private fun saveRoomPlan(context: Context, plan: RoomPlan) {
             put("wall", element.wall)
         })
     }
-    val root = JSONObject().apply {
-        put("width", plan.width)
-        put("height", plan.height)
-        put("elements", elements)
-    }
-    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        .edit().putString(KEY_ROOM_PLAN, root.toString()).apply()
+    put("elements", items)
 }
+
+private fun parseRoom(root: JSONObject, index: Int): RoomPlan {
+    val elements = root.optJSONArray("elements") ?: JSONArray()
+    return RoomPlan(
+        id = root.optLong("id", index.toLong() + 1).coerceAtLeast(1L),
+        name = root.optString("name", "Комната ${index + 1}").ifBlank { "Комната ${index + 1}" },
+        width = root.optDouble("width", 4.2).toFloat().coerceIn(1f, 30f),
+        height = root.optDouble("height", 3.6).toFloat().coerceIn(1f, 30f),
+        elements = buildList {
+            for (i in 0 until elements.length()) {
+                val item = elements.optJSONObject(i) ?: continue
+                add(PlanElement(
+                    id = item.optLong("id", i.toLong() + 1).coerceAtLeast(1L),
+                    x = item.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f),
+                    y = item.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f),
+                    type = item.optString("type", "Розетка"),
+                    wall = item.optString("wall", "")
+                ))
+            }
+        }
+    )
+}
+
+private fun apartmentToJson(apartment: ApartmentPlan) = JSONObject().apply {
+    val rooms = JSONArray()
+    apartment.rooms.forEach { rooms.put(roomToJson(it)) }
+    put("rooms", rooms)
+    put("selectedRoomId", apartment.selectedRoomId)
+}
+
+private fun parseApartment(root: JSONObject): ApartmentPlan {
+    val roomsArray = root.optJSONArray("rooms")
+    val rooms = if (roomsArray != null) {
+        buildList {
+            for (i in 0 until roomsArray.length()) {
+                val item = roomsArray.optJSONObject(i) ?: continue
+                add(parseRoom(item, i))
+            }
+        }
+    } else {
+        // Migration from v0.4: a single room was stored at the root level.
+        listOf(parseRoom(root, 0))
+    }.ifEmpty { listOf(RoomPlan()) }
+
+    val requestedId = root.optLong("selectedRoomId", rooms.first().id)
+    val selectedId = rooms.firstOrNull { it.id == requestedId }?.id ?: rooms.first().id
+    return ApartmentPlan(rooms = rooms, selectedRoomId = selectedId)
+}
+
+private fun loadApartmentPlan(context: Context): ApartmentPlan {
+    val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .getString(KEY_ROOM_PLAN, null) ?: return ApartmentPlan()
+    return runCatching { parseApartment(JSONObject(raw)) }.getOrElse { ApartmentPlan() }
+}
+
+private fun saveApartmentPlan(context: Context, apartment: ApartmentPlan) {
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .edit().putString(KEY_ROOM_PLAN, apartmentToJson(apartment).toString()).apply()
+}
+
+private fun deviceToJson(device: Device) = JSONObject().apply {
+    put("id", device.id); put("name", device.name); put("type", device.type)
+    put("manufacturer", device.manufacturer); put("model", device.model)
+    put("current", device.current); put("modules", device.modules)
+    put("poles", device.poles); put("curve", device.curve); put("breaking", device.breaking)
+    put("diffType", device.diffType); put("residual", device.residual); put("line", device.line)
+    put("row", device.row); put("start", device.start)
+}
+
+private fun parseDeviceArray(array: JSONArray): List<Device> = buildList {
+    for (i in 0 until array.length()) {
+        val o = array.optJSONObject(i) ?: continue
+        add(Device(
+            id = o.optLong("id", i.toLong() + 1).coerceAtLeast(1L),
+            name = o.optString("name", "Аппарат"),
+            type = o.optString("type", "Автомат"),
+            manufacturer = o.optString("manufacturer", ""),
+            model = o.optString("model", "Артикул не указан"),
+            current = o.optString("current", ""),
+            modules = o.optInt("modules", 1).coerceIn(1, MODULES_PER_ROW),
+            poles = o.optString("poles", ""),
+            curve = o.optString("curve", ""),
+            breaking = o.optString("breaking", ""),
+            diffType = o.optString("diffType", ""),
+            residual = o.optString("residual", ""),
+            line = o.optString("line", ""),
+            row = o.optInt("row", 0).coerceIn(0, ROWS - 1),
+            start = o.optInt("start", 0).coerceIn(0, MODULES_PER_ROW - 1)
+        ))
+    }
+}
+
+private fun loadDevices(context: Context): List<Device> {
+    val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .getString(KEY_DEVICES, null) ?: return defaultDevices()
+    return runCatching { parseDeviceArray(JSONArray(raw)) }.getOrElse { defaultDevices() }
+}
+
+private fun saveDevices(context: Context, devices: List<Device>) {
+    val array = JSONArray()
+    devices.forEach { array.put(deviceToJson(it)) }
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .edit().putString(KEY_DEVICES, array.toString()).apply()
+}
+
+private fun exportProjectJson(devices: List<Device>, apartment: ApartmentPlan): String {
+    val items = JSONArray()
+    devices.forEach { items.put(deviceToJson(it)) }
+    return JSONObject().apply {
+        put("format", "ElektroProekt")
+        put("formatVersion", 1)
+        put("devices", items)
+        put("apartment", apartmentToJson(apartment))
+    }.toString(2)
+}
+
+private fun importProjectJson(raw: String): ImportedProject? = runCatching {
+    val root = JSONObject(raw)
+    require(root.optString("format") == "ElektroProekt") { "Неизвестный формат файла" }
+    val version = root.optInt("formatVersion", 0)
+    require(version == 1) { "Версия файла проекта не поддерживается" }
+    val devices = parseDeviceArray(root.optJSONArray("devices") ?: JSONArray())
+    val apartmentObject = root.optJSONObject("apartment")
+        ?: throw IllegalArgumentException("В файле нет плана квартиры")
+    ImportedProject(devices, parseApartment(apartmentObject))
+}.getOrNull()
 
 private data class CatalogTemplate(
     val name: String,
