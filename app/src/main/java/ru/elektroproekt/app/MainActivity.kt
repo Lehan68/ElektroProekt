@@ -742,6 +742,7 @@ private fun saveActiveProjectId(context: Context, projectId: String) {
 
 
 private fun buildProjectReportPdf(
+    projectName: String,
     devices: List<Device>,
     apartment: ApartmentPlan,
     busConfiguration: BusConfiguration,
@@ -924,6 +925,7 @@ private fun buildProjectReportPdf(
         val pointCount = apartment.rooms.sumOf { it.elements.size }
         val warnings = panelConnectionWarnings(devices, busConfiguration, panelConnections)
 
+        paragraph("Проект: " + projectName, boldPaint)
         paragraph("Отчёт по составу электрического щита, плану помещений, кабельным линиям и ручным соединениям.")
         y += 5f
         section("Состав проекта")
@@ -1275,7 +1277,7 @@ private fun ElectroApp() {
         if (uri != null) {
             runCatching {
                 val pdf = buildProjectReportPdf(
-                    devices.toList(), apartmentPlan, busConfiguration, panelConnections
+                    activeProject.name, devices.toList(), apartmentPlan, busConfiguration, panelConnections
                 )
                 context.contentResolver.openOutputStream(uri)?.use { stream ->
                     stream.write(pdf)
