@@ -63,6 +63,10 @@ object ChatGptPlanClient {
     private const val RESOURCE = "https://api.openai.com/v1"
     private const val STORE = "chatgpt_secure_store"
     private const val ACCOUNT_KEY = "encrypted_account"
+    private const val HISTORY_KEY = "encrypted_chat_history"
+    private const val MAX_HISTORY_TURNS = 80
+    private const val MAX_HISTORY_CHARS = 120_000
+    private const val MAX_HISTORY_TURN_CHARS = 20_000
     private const val HOST_KEY = "host_id"
     private const val KEY_ALIAS = "electroproject.chatgpt.oauth.v1"
     private const val CALLBACK_PATH = "/auth/callback"
@@ -77,6 +81,51 @@ object ChatGptPlanClient {
             val plain = decrypt(context, Base64.decode(encrypted, Base64.NO_WRAP))
             fromJson(JSONObject(String(plain, Charsets.UTF_8)))
         }.getOrNull()
+    }
+
+    fun loadHistory(context: Context): List<ChatGptTurn> {
+        val encoded = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+            .getString(HISTORY_KEY, null) ?: return emptyList()
+        return runCatching {
+            val plain = decrypt(context, Base64.decode(encoded, Base64.NO_WRAP))
+            val array = JSONArray(String(plain, Charsets.UTF_8))
+            buildList {
+                for (i in 0 until array.length()) {
+                    val item = array.optJSONObject(i) ?: continue
+                    val role = item.optString("role")
+                    val text = item.optString("text")
+                    if ((role == "user" || role == "assistant") && text.isNotBlank()) {
+                        add(ChatGptTurn(role, text))
+                    }
+                }
+            }.takeLast(MAX_HISTORY_TURNS)
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveHistory(context: Context, turns: List<ChatGptTurn>): Boolean = runCatching {
+        val bounded = mutableListOf<ChatGptTurn>()
+        var remaining = MAX_HISTORY_CHARS
+        turns.asReversed().take(MAX_HISTORY_TURNS).forEach { turn ->
+            if (remaining <= 0 || (turn.role != "user" && turn.role != "assistant")) return@forEach
+            val clipped = turn.text.takeLast(minOf(turn.text.length, MAX_HISTORY_TURN_CHARS, remaining))
+            if (clipped.isNotBlank()) {
+                bounded.add(ChatGptTurn(turn.role, clipped))
+                remaining -= clipped.length
+            }
+        }
+        val array = JSONArray()
+        bounded.asReversed().forEach { turn ->
+            array.put(JSONObject().put("role", turn.role).put("text", turn.text))
+        }
+        val encrypted = encrypt(context, array.toString().toByteArray(Charsets.UTF_8))
+        val encoded = Base64.encodeToString(encrypted, Base64.NO_WRAP)
+        context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+            .edit().putString(HISTORY_KEY, encoded).apply()
+    }.isSuccess
+
+    fun clearHistory(context: Context) {
+        context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+            .edit().remove(HISTORY_KEY).apply()
     }
 
     fun signIn(
