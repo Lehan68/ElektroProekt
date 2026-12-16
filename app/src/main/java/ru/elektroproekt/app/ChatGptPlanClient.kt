@@ -83,9 +83,23 @@ object ChatGptPlanClient {
         }.getOrNull()
     }
 
-    fun loadHistory(context: Context): List<ChatGptTurn> {
-        val encoded = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
-            .getString(HISTORY_KEY, null) ?: return emptyList()
+    private fun historyStorageKey(projectId: String): String {
+        val safeId = projectId.filter { it.isLetterOrDigit() || it == '-' || it == '_' }.take(80)
+        return HISTORY_KEY + "_" + safeId.ifBlank { "default" }
+    }
+
+    fun loadHistory(context: Context, projectId: String): List<ChatGptTurn> {
+        val prefs = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+        val key = historyStorageKey(projectId)
+        var encoded = prefs.getString(key, null)
+        if (encoded == null) {
+            // Migrate the previous single encrypted conversation into the first opened project.
+            encoded = prefs.getString(HISTORY_KEY, null)
+            if (encoded != null) {
+                prefs.edit().putString(key, encoded).remove(HISTORY_KEY).apply()
+            }
+        }
+        if (encoded == null) return emptyList()
         return runCatching {
             val plain = decrypt(context, Base64.decode(encoded, Base64.NO_WRAP))
             val array = JSONArray(String(plain, Charsets.UTF_8))
@@ -102,7 +116,7 @@ object ChatGptPlanClient {
         }.getOrDefault(emptyList())
     }
 
-    fun saveHistory(context: Context, turns: List<ChatGptTurn>): Boolean = runCatching {
+    fun saveHistory(context: Context, projectId: String, turns: List<ChatGptTurn>): Boolean = runCatching {
         val bounded = mutableListOf<ChatGptTurn>()
         var remaining = MAX_HISTORY_CHARS
         turns.asReversed().take(MAX_HISTORY_TURNS).forEach { turn ->
@@ -120,12 +134,12 @@ object ChatGptPlanClient {
         val encrypted = encrypt(context, array.toString().toByteArray(Charsets.UTF_8))
         val encoded = Base64.encodeToString(encrypted, Base64.NO_WRAP)
         context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
-            .edit().putString(HISTORY_KEY, encoded).apply()
+            .edit().putString(historyStorageKey(projectId), encoded).apply()
     }.isSuccess
 
-    fun clearHistory(context: Context) {
+    fun clearHistory(context: Context, projectId: String) {
         context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
-            .edit().remove(HISTORY_KEY).apply()
+            .edit().remove(historyStorageKey(projectId)).apply()
     }
 
     fun signIn(
