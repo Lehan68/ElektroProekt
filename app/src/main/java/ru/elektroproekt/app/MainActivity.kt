@@ -64,7 +64,9 @@ private data class Device(
     val residual: String,
     val line: String,
     val row: Int,
-    val start: Int
+    val start: Int,
+    val terminalLabelsTop: List<String> = emptyList(),
+    val terminalLabelsBottom: List<String> = emptyList()
 )
 
 private data class PlanElement(
@@ -383,6 +385,8 @@ private fun deviceToJson(device: Device) = JSONObject().apply {
     put("poles", device.poles); put("curve", device.curve); put("breaking", device.breaking)
     put("diffType", device.diffType); put("residual", device.residual); put("line", device.line)
     put("row", device.row); put("start", device.start)
+    put("terminalLabelsTop", JSONArray().apply { device.terminalLabelsTop.forEach { put(it) } })
+    put("terminalLabelsBottom", JSONArray().apply { device.terminalLabelsBottom.forEach { put(it) } })
 }
 
 private fun parseDeviceArray(array: JSONArray): List<Device> = buildList {
@@ -403,9 +407,40 @@ private fun parseDeviceArray(array: JSONArray): List<Device> = buildList {
             residual = o.optString("residual", ""),
             line = o.optString("line", ""),
             row = o.optInt("row", 0).coerceIn(0, ROWS - 1),
-            start = o.optInt("start", 0).coerceIn(0, MODULES_PER_ROW - 1)
+            start = o.optInt("start", 0).coerceIn(0, MODULES_PER_ROW - 1),
+            terminalLabelsTop = parseTerminalLabels(o.optJSONArray("terminalLabelsTop")),
+            terminalLabelsBottom = parseTerminalLabels(o.optJSONArray("terminalLabelsBottom"))
         ))
     }
+}
+
+private fun parseTerminalLabels(array: JSONArray?): List<String> {
+    if (array == null) return emptyList()
+    return buildList {
+        for (index in 0 until minOf(array.length(), 4)) {
+            add(array.optString(index, "").trim().take(16))
+        }
+    }
+}
+
+private fun parseTerminalLabelsInput(raw: String): List<String> =
+    raw.split(',', ';', '\n').map { it.trim().take(16) }.take(4)
+
+private fun terminalLabelFor(device: Device?, side: String, terminal: Int): String {
+    val label = when (side) {
+        "Верх" -> device?.terminalLabelsTop?.getOrNull(terminal - 1)
+        else -> device?.terminalLabelsBottom?.getOrNull(terminal - 1)
+    }?.trim().orEmpty()
+    return if (label.isBlank()) "Клемма $terminal" else "$label (клемма $terminal)"
+}
+
+private fun terminalLabelsSummary(device: Device): String {
+    val top = device.terminalLabelsTop.filter { it.isNotBlank() }
+    val bottom = device.terminalLabelsBottom.filter { it.isNotBlank() }
+    return listOfNotNull(
+        top.takeIf { it.isNotEmpty() }?.let { "Верх: ${it.joinToString(" · ")}" },
+        bottom.takeIf { it.isNotEmpty() }?.let { "Низ: ${it.joinToString(" · ")}" }
+    ).joinToString("  |  ")
 }
 
 private fun loadDevices(context: Context): List<Device> {
@@ -1596,12 +1631,18 @@ private fun DeviceDialog(
     var diffType by remember(device?.id) { mutableStateOf(device?.diffType ?: "A") }
     var residual by remember(device?.id) { mutableStateOf(device?.residual ?: "30") }
     var line by remember(device?.id) { mutableStateOf(device?.line ?: "") }
+    var topTerminalLabels by remember(device?.id) {
+        mutableStateOf(device?.terminalLabelsTop?.joinToString(", ") ?: "")
+    }
+    var bottomTerminalLabels by remember(device?.id) {
+        mutableStateOf(device?.terminalLabelsBottom?.joinToString(", ") ?: "")
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (device == null) "Добавить аппарат" else "Изменить аппарат") },
         text = {
-            Column(Modifier.heightIn(max = 510.dp).verticalScroll(rememberScrollState()),
+            Column(Modifier.heightIn(max = 620.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text("Название") }, singleLine = true)
                 OutlinedTextField(type, { type = it }, label = { Text("Тип аппарата") }, singleLine = true)
@@ -1623,6 +1664,29 @@ private fun DeviceDialog(
                 OutlinedTextField(diffType, { diffType = it }, label = { Text("Тип дифзащиты AC/A/F/B") }, singleLine = true)
                 OutlinedTextField(residual, { residual = it }, label = { Text("IΔn, мА") }, singleLine = true)
                 OutlinedTextField(line, { line = it }, label = { Text("Линия / нагрузка") }, singleLine = true)
+                Divider()
+                Text("ОБОЗНАЧЕНИЯ КЛЕММ ПО ПАСПОРТУ / КОРПУСУ",
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.labelMedium)
+                OutlinedTextField(
+                    value = topTerminalLabels,
+                    onValueChange = { topTerminalLabels = it.take(80) },
+                    label = { Text("Сверху · слева направо") },
+                    placeholder = { Text("Например: 1, 3, 5, N") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = bottomTerminalLabels,
+                    onValueChange = { bottomTerminalLabels = it.take(80) },
+                    label = { Text("Снизу · слева направо") },
+                    placeholder = { Text("Например: 2, 4, 6, N") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("Вводи надписи вручную через запятую в порядке расположения клемм. Пустое поле оставляет обозначения «Клемма 1», «Клемма 2» и т. д. Приложение не определяет клеммы по модели автоматически.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("Параметры вводятся вручную. Проверка правильности выбора аппарата ещё не реализована.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error)
@@ -1646,7 +1710,9 @@ private fun DeviceDialog(
                     residual = residual,
                     line = line,
                     row = device?.row ?: 0,
-                    start = device?.start ?: 0
+                    start = device?.start ?: 0,
+                    terminalLabelsTop = parseTerminalLabelsInput(topTerminalLabels),
+                    terminalLabelsBottom = parseTerminalLabelsInput(bottomTerminalLabels)
                 ))
             }) { Text("Сохранить") }
         },
