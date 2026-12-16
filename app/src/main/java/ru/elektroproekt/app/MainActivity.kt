@@ -830,10 +830,12 @@ private fun ElectroApp() {
                         }
                     },
                     onEdit = { editorId = it.id; message = "" },
-                    onDelete = {
-                        devices.removeAll { d -> d.id == it.id }
-                        panelConnections = panelConnections.filterNot {
-                            it.fromDeviceId == it.id || it.toDeviceId == it.id
+                    onDelete = { deletedDevice ->
+                        val deletedId = deletedDevice.id
+                        devices.removeAll { d -> d.id == deletedId }
+                        panelConnections = panelConnections.filterNot { connection ->
+                            connection.fromDeviceId == deletedId ||
+                                (connection.toKind == "Аппарат" && connection.toDeviceId == deletedId)
                         }
                         message = "Аппарат удалён; связанные проводники удалены"
                     },
@@ -972,24 +974,24 @@ private fun BoardPage(
                 val from = devices.firstOrNull { it.id == connection.fromDeviceId }
                 val to = devices.firstOrNull { it.id == connection.toDeviceId }
                 val destination = if (connection.toKind == "Шина") {
-                    "Шина @{connection.busbar}"
+                    "Шина ${connection.busbar}"
                 } else {
-                    "Q@{connection.toDeviceId} · @{to?.name ?: "не найден"} · @{connection.toSide.lowercase()} · клемма @{connection.toTerminal}"
+                    "Q${connection.toDeviceId} · ${to?.name ?: "не найден"} · ${connection.toSide.lowercase()} · клемма ${connection.toTerminal}"
                 }
                 Card(Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(12.dp).background(Color(conductorColorKey(connection.conductor)), RoundedCornerShape(3.dp)))
                         Spacer(Modifier.width(8.dp))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(connection.label.ifBlank { "Проводник @{connection.conductor} · @{connection.crossSection}" },
+                            Text(connection.label.ifBlank { "Проводник ${connection.conductor} · ${connection.crossSection}" },
                                 fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Q@{connection.fromDeviceId} · @{from?.name ?: "не найден"} · @{connection.fromSide.lowercase()} · клемма @{connection.fromTerminal}",
+                                "Q${connection.fromDeviceId} · ${from?.name ?: "не найден"} · ${connection.fromSide.lowercase()} · клемма ${connection.fromTerminal}",
                                 style = MaterialTheme.typography.bodySmall
                             )
                             Text("→ $destination",
                                 style = MaterialTheme.typography.bodySmall)
-                            Text("@{connection.conductor} · @{connection.crossSection}",
+                            Text("${connection.conductor} · ${connection.crossSection}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -1004,7 +1006,7 @@ private fun BoardPage(
         if (connectionWarnings.isNotEmpty()) {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("ПРОВЕРКА СОЕДИНЕНИЙ · @{connectionWarnings.size}",
+                    Text("ПРОВЕРКА СОЕДИНЕНИЙ · ${connectionWarnings.size}",
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         fontWeight = FontWeight.Bold)
                     connectionWarnings.forEach { warning ->
@@ -1146,7 +1148,7 @@ private fun PanelConnectionDialog(
         if (busConfiguration.showPen) add("PEN")
     }
     var busbar by remember { mutableStateOf(enabledBusbars.firstOrNull() ?: "") }
-    var conductor by remember { mutableStateOf("L") }
+    var conductor by remember { mutableStateOf(enabledBusbars.firstOrNull() ?: "L") }
     var crossSection by remember { mutableStateOf("2.5 мм²") }
     var label by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
