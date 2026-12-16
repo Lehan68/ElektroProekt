@@ -337,7 +337,7 @@ private fun PanelLayout(
 ) {
     val rowHeight = 62.dp
     val rowGap = 9.dp
-    BoxWithConstraints(Modifier.fillMaxWidth().height(ROWS * rowHeight + rowGap)) {
+    BoxWithConstraints(Modifier.fillMaxWidth().height(rowHeight * ROWS.toFloat() + rowGap)) {
         val density = androidx.compose.ui.platform.LocalDensity.current
         val moduleWidth = maxWidth / MODULES_PER_ROW
         val modulePx = with(density) { moduleWidth.toPx() }
