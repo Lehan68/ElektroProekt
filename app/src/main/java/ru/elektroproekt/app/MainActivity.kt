@@ -45,6 +45,8 @@ private const val KEY_BUS_N = "bus_n"
 private const val KEY_BUS_PE = "bus_pe"
 private const val KEY_BUS_PEN = "bus_pen"
 private const val KEY_PANEL_CONNECTIONS = "panel_connections"
+private const val KEY_PROJECT_LIBRARY = "project_library_v1"
+private const val KEY_ACTIVE_PROJECT_ID = "active_project_id"
 
 private enum class Page(val label: String, val icon: String) {
     BOARD("Щит", "▦"), PLAN("План", "⌂"), SCHEME("Схема", "≡"), AI("AI", "✦")
@@ -151,6 +153,15 @@ private data class ImportedProject(
     val apartment: ApartmentPlan,
     val busConfiguration: BusConfiguration = BusConfiguration(),
     val panelConnections: List<PanelConnection> = emptyList()
+)
+
+private data class SavedProject(
+    val id: String,
+    val name: String,
+    val data: ImportedProject,
+    val archived: Boolean = false,
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
 private data class RoomRect(
@@ -647,6 +658,89 @@ private fun importProjectJson(raw: String): ImportedProject? = runCatching {
 }.getOrNull()
 
 
+private fun saveProjectLibrary(context: Context, projects: List<SavedProject>) {
+    val array = JSONArray()
+    projects.forEach { project ->
+        val payload = exportProjectJson(
+            project.data.devices,
+            project.data.apartment,
+            project.data.busConfiguration,
+            project.data.panelConnections
+        )
+        array.put(JSONObject().apply {
+            put("id", project.id)
+            put("name", project.name)
+            put("archived", project.archived)
+            put("createdAtMillis", project.createdAtMillis)
+            put("updatedAtMillis", project.updatedAtMillis)
+            put("data", JSONObject(payload))
+        })
+    }
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .edit().putString(KEY_PROJECT_LIBRARY, array.toString()).apply()
+}
+
+private fun loadProjectLibrary(context: Context): List<SavedProject> {
+    val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    val raw = prefs.getString(KEY_PROJECT_LIBRARY, null)
+    if (!raw.isNullOrBlank()) {
+        val stored = runCatching {
+            val array = JSONArray(raw)
+            buildList {
+                for (index in 0 until array.length()) {
+                    val item = array.optJSONObject(index) ?: continue
+                    val payload = item.optJSONObject("data") ?: continue
+                    val data = importProjectJson(payload.toString()) ?: continue
+                    val id = item.optString("id").ifBlank {
+                        java.util.UUID.randomUUID().toString()
+                    }
+                    add(
+                        SavedProject(
+                            id = id,
+                            name = item.optString("name", "Проект").ifBlank { "Проект" },
+                            data = data,
+                            archived = item.optBoolean("archived", false),
+                            createdAtMillis = item.optLong("createdAtMillis", System.currentTimeMillis()),
+                            updatedAtMillis = item.optLong("updatedAtMillis", System.currentTimeMillis())
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+        if (stored.isNotEmpty()) return stored
+    }
+
+    // Migrate the single-project storage used by versions before project management.
+    val migrated = SavedProject(
+        id = java.util.UUID.randomUUID().toString(),
+        name = "Мой проект",
+        data = ImportedProject(
+            devices = loadDevices(context),
+            apartment = loadApartmentPlan(context),
+            busConfiguration = loadBusConfiguration(context),
+            panelConnections = loadPanelConnections(context)
+        )
+    )
+    val projects = listOf(migrated)
+    saveProjectLibrary(context, projects)
+    prefs.edit().putString(KEY_ACTIVE_PROJECT_ID, migrated.id).apply()
+    return projects
+}
+
+private fun loadActiveProjectId(context: Context, projects: List<SavedProject>): String {
+    val saved = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .getString(KEY_ACTIVE_PROJECT_ID, null)
+    return projects.firstOrNull { it.id == saved && !it.archived }?.id
+        ?: projects.firstOrNull { !it.archived }?.id
+        ?: projects.first().id
+}
+
+private fun saveActiveProjectId(context: Context, projectId: String) {
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .edit().putString(KEY_ACTIVE_PROJECT_ID, projectId).apply()
+}
+
+
 private fun buildProjectReportPdf(
     devices: List<Device>,
     apartment: ApartmentPlan,
@@ -1030,32 +1124,67 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun ElectroApp() {
     val context = LocalContext.current
-    val devices = remember(context) {
-        mutableStateListOf<Device>().apply { addAll(loadDevices(context)) }
+    val initialProjects = remember(context) { loadProjectLibrary(context) }
+    var projects by remember(context) { mutableStateOf(initialProjects) }
+    var activeProjectId by remember(context) {
+        mutableStateOf(loadActiveProjectId(context, initialProjects))
     }
-    var apartmentPlan by remember(context) { mutableStateOf(loadApartmentPlan(context)) }
-    var busConfiguration by remember(context) { mutableStateOf(loadBusConfiguration(context)) }
-    var panelConnections by remember(context) { mutableStateOf(loadPanelConnections(context)) }
-    var nextPanelConnectionId by remember(context) {
-        mutableLongStateOf((loadPanelConnections(context).maxOfOrNull { it.id } ?: 0L) + 1L)
+    val activeProject = projects.firstOrNull { it.id == activeProjectId && !it.archived }
+        ?: projects.firstOrNull { !it.archived }
+        ?: projects.first()
+
+    val devices = remember(context, activeProjectId) {
+        mutableStateListOf<Device>().apply { addAll(activeProject.data.devices) }
     }
-    var nextPlanElementId by remember {
-        mutableLongStateOf(((apartmentPlan.rooms.flatMap { room ->
+    var apartmentPlan by remember(context, activeProjectId) {
+        mutableStateOf(activeProject.data.apartment)
+    }
+    var busConfiguration by remember(context, activeProjectId) {
+        mutableStateOf(activeProject.data.busConfiguration)
+    }
+    var panelConnections by remember(context, activeProjectId) {
+        mutableStateOf(activeProject.data.panelConnections)
+    }
+    var nextPanelConnectionId by remember(context, activeProjectId) {
+        mutableLongStateOf((activeProject.data.panelConnections.maxOfOrNull { it.id } ?: 0L) + 1L)
+    }
+    var nextPlanElementId by remember(context, activeProjectId) {
+        mutableLongStateOf(((activeProject.data.apartment.rooms.flatMap { room ->
             room.elements.map { it.id } + room.cables.map { it.id }
-        } + apartmentPlan.interRoomCables.map { it.id }).maxOrNull() ?: 0L) + 1L)
+        } + activeProject.data.apartment.interRoomCables.map { it.id }).maxOrNull() ?: 0L) + 1L)
     }
-    var nextRoomId by remember {
-        mutableLongStateOf((apartmentPlan.rooms.maxOfOrNull { it.id } ?: 0L) + 1L)
+    var nextRoomId by remember(context, activeProjectId) {
+        mutableLongStateOf((activeProject.data.apartment.rooms.maxOfOrNull { it.id } ?: 0L) + 1L)
     }
-    var nextId by remember { mutableLongStateOf((devices.maxOfOrNull { it.id } ?: 0L) + 1L) }
+    var nextId by remember(context, activeProjectId) {
+        mutableLongStateOf((activeProject.data.devices.maxOfOrNull { it.id } ?: 0L) + 1L)
+    }
     var page by remember { mutableStateOf(Page.BOARD) }
     var editorId by remember { mutableStateOf<Long?>(null) }
     var message by remember { mutableStateOf("") }
+    var projectManagerOpen by remember { mutableStateOf(false) }
 
-    LaunchedEffect(devices.toList()) { saveDevices(context, devices.toList()) }
-    LaunchedEffect(apartmentPlan) { saveApartmentPlan(context, apartmentPlan) }
-    LaunchedEffect(busConfiguration) { saveBusConfiguration(context, busConfiguration) }
-    LaunchedEffect(panelConnections) { savePanelConnections(context, panelConnections) }
+    LaunchedEffect(devices.toList(), apartmentPlan, busConfiguration, panelConnections, activeProjectId) {
+        val currentDevices = devices.toList()
+        saveDevices(context, currentDevices)
+        saveApartmentPlan(context, apartmentPlan)
+        saveBusConfiguration(context, busConfiguration)
+        savePanelConnections(context, panelConnections)
+        val snapshot = ImportedProject(
+            devices = currentDevices,
+            apartment = apartmentPlan,
+            busConfiguration = busConfiguration,
+            panelConnections = panelConnections
+        )
+        val updatedProjects = projects.map { project ->
+            if (project.id == activeProjectId) {
+                project.copy(data = snapshot, updatedAtMillis = System.currentTimeMillis())
+            } else project
+        }
+        projects = updatedProjects
+        saveProjectLibrary(context, updatedProjects)
+        saveActiveProjectId(context, activeProjectId)
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -1174,10 +1303,14 @@ private fun ElectroApp() {
             topBar = {
                 TopAppBar(title = {
                     Column {
-                        Text("ЭлектроПроект", fontWeight = FontWeight.Bold)
-                        Text("Проектирование электрики · v${BuildConfig.VERSION_NAME}",
+                        Text(activeProject.name, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text("ЭлектроПроект · v${BuildConfig.VERSION_NAME}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }, actions = {
+                    TextButton(onClick = { projectManagerOpen = true }) {
+                        Text("Проекты")
                     }
                 })
             },
@@ -1313,6 +1446,251 @@ private fun ElectroApp() {
             }
         )
     }
+
+    if (projectManagerOpen) {
+        ProjectManagerDialog(
+            projects = projects,
+            activeProjectId = activeProjectId,
+            onDismiss = { projectManagerOpen = false },
+            onOpenProject = { id ->
+                if (id != activeProjectId) {
+                    activeProjectId = id
+                    page = Page.BOARD
+                    editorId = null
+                    message = "Проект открыт"
+                }
+                projectManagerOpen = false
+            },
+            onCreateProject = { name ->
+                val now = System.currentTimeMillis()
+                val created = SavedProject(
+                    id = java.util.UUID.randomUUID().toString(),
+                    name = name.trim().take(60),
+                    data = ImportedProject(
+                        devices = defaultDevices(),
+                        apartment = ApartmentPlan(),
+                        busConfiguration = BusConfiguration(),
+                        panelConnections = emptyList()
+                    ),
+                    createdAtMillis = now,
+                    updatedAtMillis = now
+                )
+                val updated = projects + created
+                projects = updated
+                saveProjectLibrary(context, updated)
+                activeProjectId = created.id
+                saveActiveProjectId(context, created.id)
+                page = Page.BOARD
+                editorId = null
+                projectManagerOpen = false
+                message = "Создан новый проект"
+            },
+            onRenameProject = { id, name ->
+                val cleanName = name.trim().take(60)
+                if (cleanName.isNotBlank()) {
+                    val updated = projects.map { project ->
+                        if (project.id == id) project.copy(
+                            name = cleanName,
+                            updatedAtMillis = System.currentTimeMillis()
+                        ) else project
+                    }
+                    projects = updated
+                    saveProjectLibrary(context, updated)
+                    message = "Название проекта сохранено"
+                }
+            },
+            onDuplicateProject = { id ->
+                val source = projects.firstOrNull { it.id == id && !it.archived }
+                if (source != null) {
+                    val now = System.currentTimeMillis()
+                    val copy = source.copy(
+                        id = java.util.UUID.randomUUID().toString(),
+                        name = (source.name + " — копия").take(60),
+                        archived = false,
+                        createdAtMillis = now,
+                        updatedAtMillis = now
+                    )
+                    val updated = projects + copy
+                    projects = updated
+                    saveProjectLibrary(context, updated)
+                    activeProjectId = copy.id
+                    saveActiveProjectId(context, copy.id)
+                    page = Page.BOARD
+                    editorId = null
+                    projectManagerOpen = false
+                    message = "Копия проекта создана"
+                }
+            },
+            onArchiveProject = { id ->
+                val remaining = projects.filter { !it.archived && it.id != id }
+                if (remaining.isEmpty()) {
+                    message = "Нельзя архивировать последний активный проект"
+                } else {
+                    val updated = projects.map { project ->
+                        if (project.id == id) project.copy(archived = true) else project
+                    }
+                    projects = updated
+                    saveProjectLibrary(context, updated)
+                    if (activeProjectId == id) {
+                        activeProjectId = remaining.first().id
+                        saveActiveProjectId(context, activeProjectId)
+                        page = Page.BOARD
+                        editorId = null
+                    }
+                    message = "Проект перемещён в архив"
+                }
+            },
+            onRestoreProject = { id ->
+                val updated = projects.map { project ->
+                    if (project.id == id) project.copy(
+                        archived = false,
+                        updatedAtMillis = System.currentTimeMillis()
+                    ) else project
+                }
+                projects = updated
+                saveProjectLibrary(context, updated)
+                message = "Проект восстановлен из архива"
+            }
+        )
+    }
+}
+
+@Composable
+private fun ProjectManagerDialog(
+    projects: List<SavedProject>,
+    activeProjectId: String,
+    onDismiss: () -> Unit,
+    onOpenProject: (String) -> Unit,
+    onCreateProject: (String) -> Unit,
+    onRenameProject: (String, String) -> Unit,
+    onDuplicateProject: (String) -> Unit,
+    onArchiveProject: (String) -> Unit,
+    onRestoreProject: (String) -> Unit
+) {
+    val activeProjects = projects.filterNot { it.archived }
+    val archivedProjects = projects.filter { it.archived }
+    var selectedId by remember(activeProjectId) { mutableStateOf(activeProjectId) }
+    val selectedProject = activeProjects.firstOrNull { it.id == selectedId }
+    var renameValue by remember(selectedId, selectedProject?.name) {
+        mutableStateOf(selectedProject?.name.orEmpty())
+    }
+    var newProjectName by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Проекты") },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 570.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("АКТИВНЫЕ ПРОЕКТЫ", style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary)
+                activeProjects.forEach { project ->
+                    Card(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = selectedId == project.id,
+                                onClick = {
+                                    selectedId = project.id
+                                    renameValue = project.name
+                                }
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(project.name, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    if (project.id == activeProjectId) "Текущий проект" else "Сохранён на устройстве",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (selectedProject != null) {
+                    OutlinedTextField(
+                        value = renameValue,
+                        onValueChange = { renameValue = it.take(60) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Название выбранного проекта") }
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            enabled = selectedId != activeProjectId,
+                            onClick = { onOpenProject(selectedId) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Открыть") }
+                        TextButton(
+                            onClick = { onDuplicateProject(selectedId) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Копия") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            enabled = renameValue.trim().isNotBlank(),
+                            onClick = { onRenameProject(selectedId, renameValue) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Сохранить имя") }
+                        TextButton(
+                            enabled = activeProjects.size > 1,
+                            onClick = { onArchiveProject(selectedId) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("В архив") }
+                    }
+                }
+
+                Divider()
+                Text("СОЗДАТЬ ПРОЕКТ", style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary)
+                OutlinedTextField(
+                    value = newProjectName,
+                    onValueChange = { newProjectName = it.take(60) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Название нового проекта") }
+                )
+                Button(
+                    onClick = {
+                        onCreateProject(newProjectName.trim())
+                        newProjectName = ""
+                    },
+                    enabled = newProjectName.trim().isNotBlank(),
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Создать и открыть") }
+
+                if (archivedProjects.isNotEmpty()) {
+                    Divider()
+                    Text("АРХИВ", style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.secondary)
+                    archivedProjects.forEach { project ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(project.name, Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyMedium)
+                            TextButton(onClick = { onRestoreProject(project.id) }) {
+                                Text("Восстановить")
+                            }
+                        }
+                    }
+                }
+                Text(
+                    "Проекты хранятся локально на этом устройстве. Для передачи проекта на другое устройство используй экспорт JSON.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Готово") }
+        }
+    )
 }
 
 @Composable
