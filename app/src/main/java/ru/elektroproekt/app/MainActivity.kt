@@ -1360,7 +1360,7 @@ private fun PlanPage(
             if (from == null || to == null) 0.0
             else cableRouteLength(plan, cable, from, to).toDouble()
         }
-        Text("Суммарная длина по нарисованным маршрутам: ${totalLength.formatMeters()} м",
+        Text("Суммарная длина по нарисованным маршрутам: ${totalLength.toFloat().formatMeters()} м",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.primary)
         if (plan.cables.isEmpty()) {
