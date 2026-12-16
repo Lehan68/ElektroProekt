@@ -766,6 +766,25 @@ private fun ElectroApp() {
         }
     }
 
+    val panelConnectionCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val csv = panelConnectionJournalCsv(
+                    devices.toList(), busConfiguration, panelConnections
+                )
+                context.contentResolver.openOutputStream(uri)?.use { stream ->
+                    stream.write(csv.toByteArray(Charsets.UTF_8))
+                } ?: error("Не удалось открыть файл для записи")
+            }.onSuccess {
+                message = "Журнал соединений щита экспортирован в CSV"
+            }.onFailure {
+                message = "Ошибка экспорта журнала соединений: ${it.message ?: "неизвестная ошибка"}"
+            }
+        }
+    }
+
     fun move(id: Long, row: Int, start: Int): Boolean {
         val index = devices.indexOfFirst { it.id == id }
         if (index < 0) return false
@@ -781,7 +800,7 @@ private fun ElectroApp() {
                 TopAppBar(title = {
                     Column {
                         Text("ЭлектроПроект", fontWeight = FontWeight.Bold)
-                        Text("Проектирование электрики · v1.6",
+                        Text("Проектирование электрики · v1.7",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -850,7 +869,10 @@ private fun ElectroApp() {
                     onBusConfigurationChange = { busConfiguration = it },
                     panelConnections = panelConnections,
                     onPanelConnectionsChange = { panelConnections = it },
-                    nextPanelConnectionId = { nextPanelConnectionId++ }
+                    nextPanelConnectionId = { nextPanelConnectionId++ },
+                    onExportPanelConnectionJournal = {
+                        panelConnectionCsvLauncher.launch("ElektroProekt-panel-connections.csv")
+                    }
                 )
                 Page.PLAN -> PlanPage(
                     Modifier.padding(padding),
@@ -928,10 +950,12 @@ private fun BoardPage(
     onBusConfigurationChange: (BusConfiguration) -> Unit,
     panelConnections: List<PanelConnection>,
     onPanelConnectionsChange: (List<PanelConnection>) -> Unit,
-    nextPanelConnectionId: () -> Long
+    nextPanelConnectionId: () -> Long,
+    onExportPanelConnectionJournal: () -> Unit
 ) {
     var catalogOpen by remember { mutableStateOf(false) }
     var connectionDialogOpen by remember { mutableStateOf(false) }
+    var connectionBeingEdited by remember { mutableStateOf<PanelConnection?>(null) }
     val occupied = devices.sumOf { it.modules }
     val free = ROWS * MODULES_PER_ROW - occupied
     Column(
@@ -962,11 +986,21 @@ private fun BoardPage(
         Text("Создавай каждую связь вручную: исходный аппарат и клемма, конечная клемма другого аппарата или выбранная шина. Цвет проводника задаётся явно.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
-        OutlinedButton(
-            onClick = { connectionDialogOpen = true },
-            enabled = devices.isNotEmpty(),
-            modifier = Modifier.fillMaxWidth()
-        ) { Text("+ Добавить соединение проводника") }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = {
+                    connectionBeingEdited = null
+                    connectionDialogOpen = true
+                },
+                enabled = devices.isNotEmpty(),
+                modifier = Modifier.weight(1f)
+            ) { Text("+ Добавить связь") }
+            OutlinedButton(
+                onClick = onExportPanelConnectionJournal,
+                enabled = panelConnections.isNotEmpty(),
+                modifier = Modifier.weight(1f)
+            ) { Text("Экспорт CSV") }
+        }
         if (panelConnections.isEmpty()) {
             Text("Соединений пока нет. Добавь аппараты и шины выше, затем создай связи вручную.",
                 style = MaterialTheme.typography.bodySmall,
@@ -997,9 +1031,15 @@ private fun BoardPage(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        TextButton(onClick = {
-                            onPanelConnectionsChange(panelConnections.filterNot { it.id == connection.id })
-                        }) { Text("Удалить") }
+                        Column(horizontalAlignment = Alignment.End) {
+                            TextButton(onClick = {
+                                connectionBeingEdited = connection
+                                connectionDialogOpen = true
+                            }) { Text("Изменить") }
+                            TextButton(onClick = {
+                                onPanelConnectionsChange(panelConnections.filterNot { it.id == connection.id })
+                            }) { Text("Удалить") }
+                        }
                     }
                 }
             }
@@ -1079,11 +1119,22 @@ private fun BoardPage(
             devices = devices.toList(),
             busConfiguration = busConfiguration,
             existingConnections = panelConnections,
+            initialConnection = connectionBeingEdited,
             nextId = nextPanelConnectionId,
-            onDismiss = { connectionDialogOpen = false },
-            onSave = { connection ->
-                onPanelConnectionsChange(panelConnections + connection)
+            onDismiss = {
                 connectionDialogOpen = false
+                connectionBeingEdited = null
+            },
+            onSave = { connection ->
+                val editingId = connectionBeingEdited?.id
+                onPanelConnectionsChange(
+                    if (editingId == null) panelConnections + connection
+                    else panelConnections.map { old ->
+                        if (old.id == editingId) connection else old
+                    }
+                )
+                connectionDialogOpen = false
+                connectionBeingEdited = null
             }
         )
     }
@@ -1130,29 +1181,39 @@ private fun PanelConnectionDialog(
     devices: List<Device>,
     busConfiguration: BusConfiguration,
     existingConnections: List<PanelConnection>,
+    initialConnection: PanelConnection? = null,
     nextId: () -> Long,
     onDismiss: () -> Unit,
     onSave: (PanelConnection) -> Unit
 ) {
     val orderedDevices = devices.sortedWith(compareBy<Device> { it.row }.thenBy { it.start })
-    var fromDeviceId by remember { mutableLongStateOf(orderedDevices.firstOrNull()?.id ?: -1L) }
-    var fromSide by remember { mutableStateOf("Низ") }
-    var fromTerminal by remember { mutableIntStateOf(1) }
-    var toKind by remember { mutableStateOf("Шина") }
-    var toDeviceId by remember {
-        mutableLongStateOf(orderedDevices.firstOrNull { it.id != fromDeviceId }?.id ?: -1L)
+    val defaultFromId = initialConnection?.fromDeviceId ?: orderedDevices.firstOrNull()?.id ?: -1L
+    var fromDeviceId by remember(initialConnection?.id) { mutableLongStateOf(defaultFromId) }
+    var fromSide by remember(initialConnection?.id) { mutableStateOf(initialConnection?.fromSide ?: "Низ") }
+    var fromTerminal by remember(initialConnection?.id) { mutableIntStateOf(initialConnection?.fromTerminal ?: 1) }
+    var toKind by remember(initialConnection?.id) { mutableStateOf(initialConnection?.toKind ?: "Шина") }
+    var toDeviceId by remember(initialConnection?.id) {
+        mutableLongStateOf(initialConnection?.toDeviceId
+            ?: orderedDevices.firstOrNull { it.id != defaultFromId }?.id ?: -1L)
     }
-    var toSide by remember { mutableStateOf("Верх") }
-    var toTerminal by remember { mutableIntStateOf(1) }
+    var toSide by remember(initialConnection?.id) { mutableStateOf(initialConnection?.toSide ?: "Верх") }
+    var toTerminal by remember(initialConnection?.id) { mutableIntStateOf(initialConnection?.toTerminal ?: 1) }
     val enabledBusbars = buildList {
         if (busConfiguration.showN) add("N")
         if (busConfiguration.showPe) add("PE")
         if (busConfiguration.showPen) add("PEN")
     }
-    var busbar by remember { mutableStateOf(enabledBusbars.firstOrNull() ?: "") }
-    var conductor by remember { mutableStateOf(enabledBusbars.firstOrNull() ?: "L") }
-    var crossSection by remember { mutableStateOf("2.5 мм²") }
-    var label by remember { mutableStateOf("") }
+    var busbar by remember(initialConnection?.id) {
+        mutableStateOf(initialConnection?.busbar?.takeIf { it in enabledBusbars }
+            ?: enabledBusbars.firstOrNull() ?: "")
+    }
+    var conductor by remember(initialConnection?.id) {
+        mutableStateOf(initialConnection?.conductor ?: (enabledBusbars.firstOrNull() ?: "L"))
+    }
+    var crossSection by remember(initialConnection?.id) {
+        mutableStateOf(initialConnection?.crossSection ?: "2.5 мм²")
+    }
+    var label by remember(initialConnection?.id) { mutableStateOf(initialConnection?.label ?: "") }
     var error by remember { mutableStateOf("") }
 
     val fromDevice = orderedDevices.firstOrNull { it.id == fromDeviceId }
@@ -1166,7 +1227,7 @@ private fun PanelConnectionDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Новое соединение проводника") },
+        title = { Text(if (initialConnection == null) "Новое соединение проводника" else "Изменение соединения") },
         text = {
             Column(
                 Modifier.heightIn(max = 570.dp).verticalScroll(rememberScrollState()),
@@ -1313,7 +1374,7 @@ private fun PanelConnectionDialog(
                         error = "Нельзя соединить клемму саму с собой."
                     else -> {
                         val draft = PanelConnection(
-                            id = nextId(),
+                            id = initialConnection?.id ?: nextId(),
                             fromDeviceId = validFrom!!.id,
                             fromSide = fromSide,
                             fromTerminal = fromTerminal,
@@ -1327,6 +1388,7 @@ private fun PanelConnectionDialog(
                             label = label.trim()
                         )
                         val duplicate = existingConnections.any { old ->
+                            if (old.id == initialConnection?.id) return@any false
                             val oldA = endpointKey(old.fromDeviceId, old.fromSide, old.fromTerminal)
                             val oldB = if (old.toKind == "Аппарат")
                                 endpointKey(old.toDeviceId, old.toSide, old.toTerminal)
@@ -1342,7 +1404,7 @@ private fun PanelConnectionDialog(
                         else onSave(draft)
                     }
                 }
-            }) { Text("Добавить связь") }
+            }) { Text(if (initialConnection == null) "Добавить связь" else "Сохранить изменения") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
     )
@@ -2465,6 +2527,55 @@ private fun cableJournalCsv(apartment: ApartmentPlan, devices: List<Device>): St
 }
 
 
+
+private fun panelConnectionJournalCsv(
+    devices: List<Device>,
+    busConfiguration: BusConfiguration,
+    connections: List<PanelConnection>
+): String {
+    val rows = mutableListOf(
+        listOf("№", "ID связи", "Маркировка / назначение", "Откуда · аппарат", "Сторона", "Клемма",
+            "Куда · назначение", "Проводник", "Сечение", "Замечания")
+    )
+    val warnings = panelConnectionWarnings(devices, busConfiguration, connections)
+    connections.forEachIndexed { index, connection ->
+        val from = devices.firstOrNull { it.id == connection.fromDeviceId }
+        val fromName = from?.let { "Q\${it.id} · \${it.name}" } ?: "Аппарат не найден"
+        val destination = if (connection.toKind == "Шина") {
+            "Шина \${connection.busbar}"
+        } else {
+            val to = devices.firstOrNull { it.id == connection.toDeviceId }
+            to?.let { "Q\${it.id} · \${it.name}" } ?: "Аппарат не найден"
+        }
+        val destinationSide = if (connection.toKind == "Аппарат") connection.toSide else ""
+        val destinationTerminal = if (connection.toKind == "Аппарат") connection.toTerminal.toString() else ""
+        val ownWarnings = warnings.filter { it.startsWith("Соединение #\${connection.id}:") }
+            .joinToString(" | ")
+        rows.add(listOf(
+            (index + 1).toString(),
+            connection.id.toString(),
+            connection.label,
+            fromName,
+            connection.fromSide,
+            connection.fromTerminal.toString(),
+            if (connection.toKind == "Аппарат")
+                "$destination · \${destinationSide.lowercase()} · клемма $destinationTerminal"
+            else destination,
+            connection.conductor,
+            connection.crossSection,
+            ownWarnings
+        ))
+    }
+    val commonWarnings = warnings.filterNot { it.startsWith("Соединение #") }
+    if (commonWarnings.isNotEmpty()) {
+        rows.add(listOf("ОБЩИЕ ЗАМЕЧАНИЯ", "", "", "", "", "", "", "", "",
+            commonWarnings.joinToString(" | ")))
+    }
+    fun escapeCell(value: String): String = "\"" + value.replace("\"", "\"\"") + "\""
+    return "\uFEFF" + rows.joinToString("\r\n") { row ->
+        row.joinToString(";") { escapeCell(it) }
+    }
+}
 
 @Composable
 private fun CableChoice(
