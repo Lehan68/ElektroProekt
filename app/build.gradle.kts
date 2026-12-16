@@ -10,10 +10,13 @@ android {
         applicationId = "ru.elektroproekt.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "1.10.1"
+        versionCode = 22
+        versionName = "1.11.0"
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
