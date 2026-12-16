@@ -4205,7 +4205,7 @@ private fun AiPage(
     var selectedModel by remember { mutableStateOf("") }
     var modelMenuOpen by remember { mutableStateOf(false) }
     var question by remember { mutableStateOf("") }
-    var messages by remember { mutableStateOf(emptyList<ChatGptTurn>()) }
+    var messages by remember { mutableStateOf(ChatGptPlanClient.loadHistory(context)) }
     var status by remember { mutableStateOf("") }
     var authLoading by remember { mutableStateOf(false) }
     var modelLoading by remember { mutableStateOf(false) }
@@ -4322,6 +4322,7 @@ private fun AiPage(
                                 models = emptyList()
                                 selectedModel = ""
                                 messages = emptyList()
+                                ChatGptPlanClient.clearHistory(context)
                                 status = message
                             }
                             status = "Отключаю аккаунт…"
@@ -4408,7 +4409,10 @@ private fun AiPage(
             }
             TextButton(
                 enabled = !sending,
-                onClick = { messages = emptyList() }
+                onClick = {
+                    messages = emptyList()
+                    ChatGptPlanClient.clearHistory(context)
+                }
             ) {
                 Text("Очистить диалог")
             }
@@ -4432,6 +4436,7 @@ private fun AiPage(
                         "Проведи первичный разбор текущего проекта: перечисли, что задано, найди неполные данные и составь список проверок перед монтажом."
                     }
                     val history = (messages + ChatGptTurn("user", prompt)).takeLast(16)
+                    ChatGptPlanClient.saveHistory(context, history)
                     messages = history + ChatGptTurn("assistant", "")
                     question = ""
                     sending = true
@@ -4454,7 +4459,11 @@ private fun AiPage(
                         onFinished = { result ->
                             sending = false
                             result.onSuccess {
-                                status = "Ответ получен через разрешение плана ChatGPT."
+                                status = if (ChatGptPlanClient.saveHistory(context, messages)) {
+                                    "Ответ получен. Зашифрованная история сохранена на устройстве."
+                                } else {
+                                    "Ответ получен, но не удалось сохранить историю на устройстве."
+                                }
                             }.onFailure { error ->
                                 val message = error.message ?: "Запрос не выполнен."
                                 val current = messages.toMutableList()
@@ -4465,6 +4474,7 @@ private fun AiPage(
                                     )
                                     messages = current
                                 }
+                                ChatGptPlanClient.saveHistory(context, messages)
                                 status = message
                             }
                         }
@@ -4478,7 +4488,7 @@ private fun AiPage(
         }
 
         Text(
-            "Контекст щита, комнат, соединений и кабельных трасс передаётся вместе с вопросом. История диалога хранится только в памяти текущего запуска приложения. Доступность использования плана определяется OpenAI и твоим тарифом.",
+            "Контекст щита, комнат, соединений и кабельных трасс передаётся вместе с вопросом. История диалога сохраняется локально в зашифрованном виде на устройстве; её можно очистить кнопкой выше. Доступность использования плана определяется OpenAI и твоим тарифом.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
